@@ -9,9 +9,17 @@ BASE_DIR="$HOME/.claude/threads-ops"
 [ -f "$CLAUDE_MD" ] || exit 0
 
 server_line="本体サーバー: 停止中（利用者に 起動.command の実行か PC の再起動を案内する）"
-code="$(curl -s -o /dev/null -m 2 -w '%{http_code}' -H 'x-threads-ops: 1' http://127.0.0.1:4173/api/state 2>/dev/null || echo 000)"
+code="$(curl -s -o /dev/null -m 2 -w '%{http_code}' -H 'x-threads-ops: 1' http://127.0.0.1:4173/api/state 2>/dev/null)"; rc=$?
+# 28 = 時間切れ。待ち受けはあるのに答えない(固まり・混雑)は「停止」と分けて伝える。見張り役が数分で起動し直す
+if [ "$rc" = "28" ]; then server_line="本体サーバー: 応答なし（固まっているか混んでいる。10〜15分ほどで自動で起動し直すので、少し待ってから確かめる。起動.command は押さなくてよい）"; fi
 if [ "$code" = "200" ]; then server_line="本体サーバー: 稼働中（http://localhost:4173）"; fi
 if [ "$code" = "401" ]; then server_line="本体サーバー: 稼働中（アクセスキー付き・http://localhost:4173）"; fi
+
+# 接続に使う node の場所（インストーラーがフルパスを書く）が今もあるか。nvm で版を替える・Node.js を入れ直すと消えることがある
+mcp_cmd="$(sed -n 's/.*"command"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$PLUGIN_ROOT/.mcp.json" 2>/dev/null | head -n 1)"
+case "$mcp_cmd" in
+  */*) [ -x "$mcp_cmd" ] || server_line="$server_line ／ 注意: 接続に使う Node.js が見つかりません（$mcp_cmd）。利用者に、インストールの1行をもう一度貼ってもらうと直る" ;;
+esac
 
 setup_line="初回セットアップ: 未（スキル threads-setup を始める）"
 if [ -f "$BASE_DIR/data/db.json" ]; then
@@ -22,7 +30,7 @@ fi
 node -e '
 const fs = require("fs");
 const content = fs.readFileSync(process.argv[1], "utf8");
-const ctx = "<EXTREMELY_IMPORTANT>\nThreads運用アシスタント（joshicrea-threads-ops plugin is active）。以下の指示に従うこと:\n\n" + content + "\n\n[今の状態] " + process.argv[2] + " ／ " + process.argv[3] + "\n</EXTREMELY_IMPORTANT>";
+const ctx = "Threads運用アシスタント（joshicrea-threads-ops プラグイン）の案内です。利用者が Threads の運用やこのツールのことを頼んだときに使ってください。それ以外の作業では使わなくてかまいません。\n\n" + content + "\n\n[今の状態] " + process.argv[2] + " ／ " + process.argv[3];
 process.stdout.write(JSON.stringify({ hookSpecificOutput: { hookEventName: "SessionStart", additionalContext: ctx } }));
 ' "$CLAUDE_MD" "$server_line" "$setup_line"
 exit 0

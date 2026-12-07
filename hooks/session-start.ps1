@@ -45,7 +45,19 @@ try {
         $serverLine = "本体サーバー: 稼働中（http://localhost:4173）"
     } catch [System.Net.WebException] {
         $r = $_.Exception.Response
-        if ($r -and [int]$r.StatusCode -eq 401) { $serverLine = "本体サーバー: 稼働中（アクセスキー付き・http://localhost:4173）" }
+        # 待ち受けはあるのに答えない（固まり・混雑）は「停止」と分けて伝える。5分ごとの確認が数分で起動し直す
+        if ($r -and [int]$r.StatusCode -eq 401) { $serverLine = "本体サーバー: 稼働中（アクセスキー付き・http://localhost:4173）" } elseif ($_.Exception.Status -eq [System.Net.WebExceptionStatus]::Timeout) { $serverLine = "本体サーバー: 応答なし（固まっているか混んでいる。10〜15分ほどで自動で起動し直すので、少し待ってから確かめる。起動.cmd は押さなくてよい）" }
+    }
+} catch { }
+
+# 接続に使う node の場所（インストーラーがフルパスを書く）が今もあるか。Node.js を入れ直すと消えることがある
+try {
+    $mcpPath = Join-Path $PluginRoot ".mcp.json"
+    if (Test-Path $mcpPath) {
+        $mcpCmd = ([System.IO.File]::ReadAllText($mcpPath, (New-Object System.Text.UTF8Encoding $false)) | ConvertFrom-Json).mcpServers."threads-ops".command
+        if ($mcpCmd -and ($mcpCmd -match '[\\/]') -and -not (Test-Path $mcpCmd)) {
+            $serverLine += " ／ 注意: 接続に使う Node.js が見つかりません（$mcpCmd）。利用者に、インストールの1行をもう一度貼ってもらうと直る"
+        }
     }
 } catch { }
 
@@ -59,7 +71,7 @@ try {
     }
 } catch { }
 
-$sessionContext = "<EXTREMELY_IMPORTANT>`nThreads運用アシスタント（joshicrea-threads-ops plugin is active）。以下の指示に従うこと:`n`n$content`n`n[今の状態] $serverLine ／ $setupLine`n</EXTREMELY_IMPORTANT>"
+$sessionContext = "Threads運用アシスタント（joshicrea-threads-ops プラグイン）の案内です。利用者が Threads の運用やこのツールのことを頼んだときに使ってください。それ以外の作業では使わなくてかまいません。`n`n$content`n`n[今の状態] $serverLine ／ $setupLine"
 
 $payload = [PSCustomObject]@{
     hookSpecificOutput = [PSCustomObject]@{
