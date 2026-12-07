@@ -199,7 +199,7 @@
               <label>目的<input id="goalInput" value="認知拡大と見込み客との接点作り" /></label>
               <label>テーマ<input id="topicInput" placeholder="例: AI活用で日々の業務を軽くする体験談" /><span class="sub-note" id="topicThemeNote" hidden>空欄のままにすると、設定の「発信テーマ」から混ぜて作ります</span></label>
               <label>投稿日（この日から予約時刻を順に割り当て）<input id="dateInput" type="date" /></label>
-              <label>本数<input id="countInput" type="number" min="1" max="12" value="8" /></label>
+              <label>本数<input id="countInput" type="number" min="1" max="12" value="3" /></label>
             </div>
             <div id="generateInputs" class="input-summary"></div>
             <p class="notice" id="generateNotice">生成した投稿は「承認待ち」として投稿キューに入ります。内容を確認して承認するまで外部には出ません。</p>
@@ -271,6 +271,8 @@
               </div>
             </div>
             <div id="insightSummary" class="analysis-grid"></div>
+            <h4>プロフィールの閲覧数・クリック数（直近7日）</h4>
+            <div id="profileInsightTable"></div>
           </div>
           <div class="split">
             <section class="panel">
@@ -409,7 +411,7 @@
 
           <div class="panel">
             <div class="panel-head"><h3>6. 運用</h3></div>
-            <p class="notice warn">1日の投稿数の目安: はじめは10本にしてください。1日30本は、スパムとみなされて規制を受けやすい数なので、この数にしないでください。アカウントが育って、フォロワーが増え、コメントなどの反応が安定して続くようになってから、少しずつ増やします（例: 10本を15本にして1週間様子を見る）。数を変えた日は、記録に残してください。規制の警告が出たら、すぐ前の数に戻します。この30本という数字は提供元の経験にもとづく目安で、Threads が基準を公開しているわけではありません。</p>
+            <p class="notice warn">1日の投稿数の目安: はじめは6本です（下の「1日の投稿数」を0のままにすると、予約時刻の6つの枠で1日6本になります）。「7. 出す前の安全確認の数値」の1日の投稿の上限より多く予約すると、超えた分はいったん止まり、直近24時間の本数が減ってから自動で出し直すので、予定の時刻より遅れます。1日30本は、スパムとみなされて規制を受けやすい数なので、この数にしないでください。アカウントが育って、フォロワーが増え、コメントなどの反応が安定して続くようになってから、少しずつ増やします（例: 6本を8本にして1週間様子を見る。そのときは1日の投稿の上限も同じ数に上げます）。数を変えた日は、記録に残してください。規制の警告が出たら、すぐ前の数に戻します。この30本という数字は提供元の経験にもとづく目安で、Threads が基準を公開しているわけではありません。</p>
             <div class="form-grid">
               <label class="wide">この画面のアクセスキー（任意・8文字以上。同じPCの別ユーザーや、外から開くときの合言葉。空欄なら不要）<input id="accessKey" type="password" autocomplete="off" /></label>
               <label>1日の投稿数（1以上なら下の予約時刻は使わず、時間帯の中でランダムな時刻にします。0=下の固定時刻）<input id="postsPerDay" type="number" min="0" max="100" /></label>
@@ -436,7 +438,7 @@
               <label>返信の間隔（秒）<input id="autoReplyIntervalSec" type="number" min="5" max="600" /></label>
               <label>1日の返信上限（件）<input id="autoReplyDailyCap" type="number" min="1" max="1000" /></label>
               <label class="toggle-row"><input id="autoInsightsEnabled" type="checkbox" /> インサイトを1日1回自動で取り込む</label>
-              <label class="toggle-row"><input id="autoDeleteLowLikesEnabled" type="checkbox" /> ONにした後に公開した投稿のうち、公開から24時間たって、いいねとコメントがどちらも下の数以下のものだけを、Threadsから自動で削除する（どちらかが下の数より多ければ削除しません。初期値は2なので、いいね3・コメント0の投稿は残ります）（取り消せません。ONにする前の投稿は消しません。削除には、連携し直して「投稿の削除」の権限を付ける必要があります）</label>
+              <label class="toggle-row"><input id="autoDeleteLowLikesEnabled" type="checkbox" /> <span>反応の少ない投稿を、Threadsから自動で削除する。<span id="autoDeleteRuleText"></span>（取り消せません。削除には、連携し直して「投稿の削除」の権限を付ける必要があります）</span></label>
               <label>自動削除の対象にする「いいね」の数（この数以下）<input id="autoDeleteMaxLikes" type="number" min="0" max="1000" /></label>
               <label>自動削除の対象にする「コメント」の数（この数以下）<input id="autoDeleteMaxReplies" type="number" min="0" max="1000" /></label>
             </div>
@@ -447,7 +449,7 @@
             <div class="panel-head"><h3>7. 出す前の安全確認の数値</h3></div>
             <p class="hint">Threads は凍結の基準を公開していません。ここの数値はすべて暫定の目安です。小さくするほど早めに止まり、大きくするほど止まりにくくなります。ただし公式の上限（投稿は24時間で250件、返信は1,000件）より大きくはできません。ONとOFFは、概要の安全確認の欄で切り替えます。</p>
             <div class="form-grid">
-              <label>1日の投稿の上限（既定10本・1〜250）。直近24時間の投稿がこの本数を超えるなら止めます。多くするほど止められやすくなる目安です<input id="safetyDailyPostLimit" type="number" min="1" max="250" /></label>
+              <label>1日の投稿の上限（既定6本・1〜250）。直近24時間の投稿がこの本数を超えるなら止めます。多くするほど止められやすくなる目安です<input id="safetyDailyPostLimit" type="number" min="1" max="250" /></label>
               <label>予約の最小間隔（分・0〜240）。直前の投稿とこの分数より近い予約は、後ろへずらして送ります。宣伝の予約の時刻もこの間隔を空けて決めます<input id="safetyMinIntervalMinutes" type="number" min="0" max="240" /></label>
               <label>自分の過去投稿と似ていて止める一致率（%・1〜100）。直近500件と比べて、これ以上似ていたら止めます<input id="safetySimilarBlockPct" type="number" min="1" max="100" /></label>
               <label>似ていて注意する一致率（%・1〜100）。これ以上似ていたら、止めずに注意だけ出します。止める一致率より小さくします<input id="safetySimilarWarnPct" type="number" min="1" max="100" /></label>
