@@ -9,7 +9,8 @@
 // やらないこと: 認証情報・本文・エラー文をログや標準出力に出さない。503（錠・起動途中）では起こさない（二重起動を作らない）。
 // 環境変数（無ければ同じフォルダの threads-ops.env の値）: THREADS_DATA_DIR（データの置き場・既定は ~/.claude/threads-ops/data）／PORT（既定 4173）。
 //   WATCHDOG_RESTART_BIN（起こし直す実行ファイル。無ければ起こさず記録だけ）／WATCHDOG_RESTART_ARGS（待ち受け無しのときの引数の JSON 配列）／
-//   WATCHDOG_RESTART_ARGS_HUNG（固まっているときの引数の JSON 配列。無ければ ARGS と同じ）。引数の "{uid}" は実行時のユーザー番号に置き換える。シェルは通さない。
+//   WATCHDOG_RESTART_ARGS_HUNG（固まっているときの引数の JSON 配列。無ければ ARGS と同じ）。引数の "{uid}" は実行時のユーザー番号、"{app}" はこのフォルダに置き換える。シェルは通さない。
+//   WATCHDOG_RESTART_BIN="{node}" は今動いている node。WATCHDOG_NO_TICK=1 なら定期処理を呼ばない（Windows の5分起動から呼ぶとき）。
 //   WATCHDOG_STATE_TIMEOUT_MS（既定 30000）／WATCHDOG_TICK_TIMEOUT_MS（既定 600000）／WATCHDOG_NOW_MS（試験用の時計）
 import http from "node:http";
 import { execFile } from "node:child_process";
@@ -31,8 +32,11 @@ function fromEnvFile(name) {
 
 const DATA_DIR = process.env.THREADS_DATA_DIR || fromEnvFile("THREADS_DATA_DIR") || join(homedir(), ".claude", "threads-ops", "data");
 const PORT = Number(process.env.PORT || fromEnvFile("PORT")) || 4173;
-const RESTART_BIN = process.env.WATCHDOG_RESTART_BIN || "";
-const parseArgs = (v) => { try { return JSON.parse(v || "[]").map(String); } catch { return []; } };
+// "{node}" は今動いている node 自身(Windows では PATH の node が別物のことがある)
+const RESTART_BIN = process.env.WATCHDOG_RESTART_BIN === "{node}" ? process.execPath : process.env.WATCHDOG_RESTART_BIN || "";
+// Windows は本体が自分で定期処理を回すので、見張り役からは呼ばない(二重に回さない)
+const NO_TICK = process.env.WATCHDOG_NO_TICK === "1";
+const parseArgs = (v) => { try { return JSON.parse(v || "[]").map((a) => String(a).replaceAll("{app}", here)); } catch { return []; } };
 const ARGS_REFUSED = parseArgs(process.env.WATCHDOG_RESTART_ARGS);
 const ARGS_HUNG = process.env.WATCHDOG_RESTART_ARGS_HUNG ? parseArgs(process.env.WATCHDOG_RESTART_ARGS_HUNG) : ARGS_REFUSED;
 const STATE_TIMEOUT = Number(process.env.WATCHDOG_STATE_TIMEOUT_MS) || 30_000;
@@ -76,7 +80,7 @@ function readState() {
   try { return JSON.parse(readFileSync(STATE_FILE, "utf8")) || {}; } catch { return {}; }
 }
 function writeState(s) {
-  try { writeFileSync(STATE_FILE, JSON.stringify(s), "utf8"); } catch { /* 状態が書けなくても見張り自体は続ける */ }
+  try { mkdirSync(DATA_DIR, { recursive: true }); writeFileSync(STATE_FILE, JSON.stringify(s), "utf8"); } catch { /* 状態が書けなくても見張り自体は続ける */ }
 }
 
 // 1行1回分。件数と種類だけ（本文・トークン・エラー文は入れない）。切り詰めは行の境界で行う
@@ -155,6 +159,7 @@ async function main() {
     log({ state: "other", status: state.status });
     return;
   }
+  if (NO_TICK) { log({ state: "up" }); return; }
   const tick = await request("POST", "/api/tick", key, TICK_TIMEOUT);
   log({ state: "up", tick: summarizeTick(tick) });
 }

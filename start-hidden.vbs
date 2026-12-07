@@ -19,6 +19,7 @@ If Not wantBrowser Then env("THREADS_NO_BROWSER") = "1"
 
 logDir = dir & "/data"
 port = "4173"
+nodeExe = "node"
 envPath = dir & "\threads-ops.env"
 If fso.FileExists(envPath) Then
   ' threads-ops.env is written as UTF-8 by the installers. FSO reads ANSI and breaks non-ASCII paths
@@ -45,6 +46,9 @@ If fso.FileExists(envPath) Then
         If Len(env(k)) = 0 Then env(k) = v
         If k = "THREADS_DATA_DIR" And Len(v) > 0 Then logDir = v
         If k = "PORT" And Len(v) > 0 Then port = v
+        If k = "THREADS_NODE" And Len(v) > 0 Then
+          If fso.FileExists(v) Then nodeExe = """" & v & """"
+        End If
       End If
     End If
   Next
@@ -52,6 +56,7 @@ End If
 
 ' Already running? 200 = no access key, 401 = access key set. Either way the server is alive.
 alive = False
+hung = False
 On Error Resume Next
 Set http = CreateObject("MSXML2.ServerXMLHTTP.6.0")
 If Err.Number = 0 Then
@@ -75,11 +80,23 @@ If Not alive Then
     Set lf = fso.OpenTextFile(lsFile, 1)
     If Not lf.AtEndOfStream Then lsText = lf.ReadAll
     lf.Close
-    If InStr(lsText, ":" & port & " ") > 0 Then alive = True
+    If InStr(lsText, ":" & port & " ") > 0 Then
+      alive = True
+      hung = True
+    End If
     fso.DeleteFile lsFile
   End If
   Err.Clear
   On Error GoTo 0
+End If
+
+' Listening but not answering (2026-12-07: the server held the port and answered nothing for over an hour).
+' Hand over to watchdog.js: it waits 30s, and only after 3 such checks in a row stops that exact server and starts it again.
+If hung Then
+  env("WATCHDOG_RESTART_BIN") = "{node}"
+  env("WATCHDOG_RESTART_ARGS") = "[""{app}/restart-win.mjs""]"
+  env("WATCHDOG_NO_TICK") = "1"
+  sh.Run "cmd /c """ & nodeExe & " watchdog.js""", 0, False
 End If
 
 If alive Then
@@ -88,5 +105,7 @@ If alive Then
 End If
 
 If Not fso.FolderExists(logDir) Then fso.CreateFolder(logDir)
-sh.Run "cmd /c node start.js >> """ & logDir & "/autostart.log"" 2>&1", 0, False
+' cmd /c strips the first and last quote of the line when it holds more than two quotes. Wrap the whole line in one more pair
+' so only that pair is stripped (THREADS_NODE is quoted because it can contain spaces, as in Program Files).
+sh.Run "cmd /c """ & nodeExe & " start.js >> """ & logDir & "/autostart.log"" 2>&1""", 0, False
 

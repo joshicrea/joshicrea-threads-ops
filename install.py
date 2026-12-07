@@ -14,6 +14,39 @@ from pathlib import Path
 
 sys.stdout.reconfigure(encoding="utf-8")
 
+# 導入の記録: 画面に出た文言を ~/.claude/threads-ops/install.log にも残す(2026-12-07 洗い出し: 画面の写真しか原因を知る手段が無かった)
+INSTALL_LOG = pathlib.Path.home() / ".claude" / "threads-ops" / "install.log"
+class _Tee:
+    def __init__(self, stream):
+        self.stream = stream
+        self.file = None
+        try:
+            INSTALL_LOG.parent.mkdir(parents=True, exist_ok=True)
+            self.file = open(INSTALL_LOG, "a", encoding="utf-8")
+        except OSError:
+            self.file = None
+    def write(self, text):
+        self.stream.write(text)
+        if self.file:
+            try:
+                self.file.write(text)
+                self.file.flush()
+            except OSError:
+                pass
+    def flush(self):
+        self.stream.flush()
+sys.stdout = _Tee(sys.stdout)
+sys.stderr = _Tee(sys.stderr)
+print(f"--- {datetime.datetime.now().isoformat(timespec='seconds')} python {platform.python_version()} / {platform.platform()} / 引数 {' '.join(sys.argv[1:]) or 'なし'}")
+
+def _unexpected(exc_type, exc, tb):
+    # 想定外の失敗でも、何が起きたかと記録の場所を出す(英語の長いエラーだけで終わらせない)
+    import traceback
+    print("".join(traceback.format_exception(exc_type, exc, tb)))
+    print("インストールの途中で想定外のエラーが起きました。同じ1行をもう一度貼っても直らないときは、次のファイルを提供元に送ってください:")
+    print(f"  {INSTALL_LOG}")
+sys.excepthook = _unexpected
+
 print()
 print("Threads運用アシスタントをインストールしています...")
 print()
@@ -123,6 +156,8 @@ LEGACY_INCOMPLETE = []   # 探索が尽きなかった理由(時間切れ・読�
 def _switch_stop(message):
     # 分岐E・Fで止めるときの共通の出口。先頭は必ず「[切り替え]」。何も書き換えずに終わる
     print("[切り替え] " + message)
+    if globals().get("INSTALL_LOG"):  # 区間だけを取り出して動かす試験では未定義
+        print(f"(この画面の記録: {globals()['INSTALL_LOG']})")
     sys.exit(1)
 
 def _walk_bases(home, unreadable):
@@ -219,7 +254,7 @@ def _broken_legacy_stop():
 
 def _incomplete_stop():
     # 旧データが見つからなかったが、探索が尽きていない(時間切れ・読めない場所)とき。「無い」と読んで新規で進むと、次回から新しい置き場が「有る」になり、旧データは二度と拾われない
-    _switch_stop("旧データを探しきれませんでした（" + "・".join(LEGACY_INCOMPLETE) + "）。旧データが探せなかった場所にあるかもしれないため、新規としては進めずに止めます。データには何も書いていません（db.json も作っていません）。Mac は「ターミナル」にフォルダ（デスクトップ・書類・ダウンロード）へのアクセスを許可してから、同じ1行をもう一度貼ってください。それでも止まるときは、この画面の文言をそのまま運営へ送ってください。")
+    _switch_stop("旧データを探しきれませんでした（" + "・".join(LEGACY_INCOMPLETE) + "）。旧データが探せなかった場所にあるかもしれないため、新規としては進めずに止めます。データには何も書いていません（db.json も作っていません）。Mac は「ターミナル」にフォルダ（デスクトップ・書類・ダウンロード）へのアクセスを許可してから、同じ1行をもう一度貼ってください。以前の版（ZIP で受け取った版）を一度も使っていない場合は、探さずに進む次の1行を貼ってください: curl -fsSL https://raw.githubusercontent.com/joshicrea/joshicrea-threads-ops/master/install.py -o /tmp/threads-install.py && python3 /tmp/threads-install.py --keep-current-data 　それでも止まるときは、この画面の文言をそのまま運営へ送ってください。")
 
 MIGRATED_MARKER = "migrated-from.sha256"   # 引き継いだ旧データの SHA256 を1行ずつ残す(データ置き場の中)。複製方式で旧データの原本が残るため、同じ1行の再実行を見分ける
 def _has_posts(dst):
@@ -351,9 +386,10 @@ else:
             full_sha = json.loads(resp.read().decode("utf-8"))["sha"]
         short_sha = full_sha[:12]
     except Exception as e:
-        print(f"GitHubへの接続に失敗しました: {e}")
-        print("インターネット接続を確認してください。")
-        sys.exit(1)
+        # 版番号の取得(GitHub API)は回数制限や会社の通信制限で失敗することがある。本体の取得(ZIP)は別の入口なので、そちらで続ける
+        print(f"版番号を確かめられませんでした（{e}）。そのまま取得を続けます")
+        short_sha = "zip-" + datetime.datetime.now().strftime("%Y%m%d%H%M%S")
+        full_sha = short_sha
     install_path = CACHE_DIR / short_sha
     if install_path.exists():
         print(f"すでに最新版がインストールされています ({short_sha})")
@@ -364,6 +400,13 @@ else:
             urllib.request.urlretrieve(f"https://github.com/{REPO}/archive/refs/heads/master.zip", zip_path)
         except Exception as e:
             print(f"ダウンロードに失敗しました: {e}")
+            if "CERTIFICATE_VERIFY_FAILED" in str(e):
+                print("Python の証明書が入っていません。Finder で「アプリケーション」→「Python 3.x」を開き、「Install Certificates.command」をダブルクリックしてから、同じ1行をもう一度貼ってください。")
+            elif "403" in str(e) or "429" in str(e):
+                print("GitHub から一時的に断られました。30分ほどおいてから、同じ1行をもう一度貼ってください。")
+            else:
+                print("インターネットにつながっているか確かめて、同じ1行をもう一度貼ってください。会社の回線では GitHub への接続が止められていることがあります。")
+            print(f"直らないときは、次のファイルを提供元に送ってください: {INSTALL_LOG}")
             sys.exit(1)
         with zipfile.ZipFile(zip_path, "r") as zf:
             zf.extractall(tmp)
@@ -577,8 +620,13 @@ if platform.system() == "Darwin":
 </dict></plist>
 """, encoding="utf-8")
     subprocess.run(["launchctl", "unload", str(plist)], capture_output=True)
-    subprocess.run(["launchctl", "load", str(plist)], capture_output=True)
-    print("自動起動を登録しました（launchd）")
+    _load = subprocess.run(["launchctl", "load", str(plist)], capture_output=True, text=True)
+    if "com.joshicrea.threads-ops\n" in subprocess.run(["launchctl", "list"], capture_output=True, text=True).stdout.replace("\t", "\n") + "\n":
+        print("自動起動を登録しました（launchd）")
+    else:
+        # 書いただけで「登録しました」と出さない。macOS の「ログイン項目」でバックグラウンドの実行を切っていると入らない
+        print("注意: 自動起動の登録を確認できませんでした（" + ((_load.stderr or _load.stdout or "").strip()[:200] or "理由の表示なし") + "）。")
+        print("「システム設定」→「一般」→「ログイン項目」で、node（または ターミナル）のバックグラウンドでの実行を許可してから、同じ1行をもう一度貼ってください。")
     # 見張り役: 5分ごとに本体の様子を見る別ジョブ。本体が固まって応答しなくなったとき（launchd の KeepAlive は異常終了しか拾えない）、
     # 応答なしが2回続いたら launchctl kickstart で起こし直す。起こし直しはシェルを通さず、実行ファイルと引数の配列で渡す
     wd_plist = plist_dir / "com.joshicrea.threads-ops-watchdog.plist"

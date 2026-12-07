@@ -13,15 +13,44 @@ import { pathToFileURL } from "node:url";
 
 const REPO = "joshicrea/joshicrea-threads-ops";
 const PLUGIN_KEY = "joshicrea-threads-ops@joshicrea";
-const APP_ITEMS = ["server.js", "research.js", "license.js", "license_public.pem", "patterns", "start.js", "package.json", "public", "start-hidden.vbs", "register-autostart.ps1", "stop.ps1", "uninstall.ps1", "README.md", "アンインストール.md", "指示書.md", "relay", "skills", "起動.cmd", "開く.cmd", "停止.cmd", "アンインストール.cmd", "自動起動を登録.cmd", "自動起動を解除.cmd"];
+const APP_ITEMS = ["server.js", "research.js", "license.js", "license_public.pem", "patterns", "start.js", "watchdog.js", "restart-win.mjs", "package.json", "public", "start-hidden.vbs", "register-autostart.ps1", "stop.ps1", "uninstall.ps1", "README.md", "アンインストール.md", "指示書.md", "relay", "skills", "起動.cmd", "開く.cmd", "停止.cmd", "アンインストール.cmd", "自動起動を登録.cmd", "自動起動を解除.cmd"];
 const LOCAL_EXCLUDE = ["data", ".git", "node_modules", "test", "Meta審査申請"];
 const DOWNLOAD_JUNK = ["test", "Meta審査申請", "deploy", "data"];
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-const say = (s = "") => console.log(s);
+// 導入の記録。画面に出したことを全部ファイルにも残す(2026-12-07 洗い出し: 失敗しても林さんの手元に何も残らなかった)。
+// install.ps1 も同じファイルに書く。失敗したときは、このファイルを送ってもらえば原因が分かる
+let LOG_FILE = "";
+export function installLogPath(env) {
+  return path.join(env.USERPROFILE || os.homedir(), ".claude", "threads-ops", "install.log");
+}
+function say(s = "") {
+  console.log(s);
+  if (LOG_FILE) {
+    try { fs.appendFileSync(LOG_FILE, s + "\r\n", "utf8"); } catch {}
+  }
+}
 function fail(msg) {
   say(msg);
+  if (LOG_FILE) {
+    say("");
+    say("直らないときは、次のファイルを提供元に送ってください（何が起きたかの記録です。合言葉やキーは入っていません）:");
+    say(`  ${LOG_FILE}`);
+  }
   process.exit(1);
+}
+
+// Claude Code か Codex がこの PC にあるか(無いと、入れても使う窓口が無い)
+export function findClients(run = spawnSync, env = process.env) {
+  const has = (cmd) => {
+    const r = run("where", [cmd], { encoding: "utf8", windowsHide: true });
+    return r.status === 0 && /\S/.test(r.stdout || "");
+  };
+  const home = env.USERPROFILE || os.homedir();
+  return {
+    claude: has("claude") || fs.existsSync(path.join(home, ".local", "bin", "claude.exe")),
+    codex: has("codex") || fs.existsSync(path.join(home, ".codex")),
+  };
 }
 
 export function parseArgs(argv) {
@@ -114,6 +143,12 @@ async function main() {
   const SKIP_AUTOSTART = env.THREADS_INSTALL_NO_AUTOSTART === "1";
 
   for (const d of [CACHE, APP, DATA]) fs.mkdirSync(d, { recursive: true });
+  LOG_FILE = installLogPath(env);
+  try {
+    fs.appendFileSync(LOG_FILE, `--- install-win.mjs ${new Date().toISOString()} node=${process.version} os=${os.release()} arch=${process.arch} port=${PORT} args=${JSON.stringify(process.argv.slice(2))}\r\n`, "utf8");
+  } catch {
+    LOG_FILE = "";
+  }
   placeSalonMarker(DATA, args.salon, env);
 
   // --- 1. プラグイン本体の置き場所を決める ---
@@ -135,6 +170,16 @@ async function main() {
     fullSha = args["full-sha"] || shortSha;
     if (!installPath || !shortSha || !fs.existsSync(path.join(installPath, "server.js"))) fail(`本体の展開先が見つかりません: ${installPath || "(指定なし)"}`);
     for (const junk of DOWNLOAD_JUNK) fs.rmSync(path.join(installPath, junk), { recursive: true, force: true });
+  }
+
+  // プラグインの hooks/*.cmd(Claude Code を開くたびに動く)も公開リポジトリでは LF だけになる。CRLF にそろえる(2026-12-07 洗い出し #28)
+  const hooksDir = path.join(installPath, "hooks");
+  if (fs.existsSync(hooksDir)) {
+    for (const n of fs.readdirSync(hooksDir)) {
+      if (!n.endsWith(".cmd")) continue;
+      const p = path.join(hooksDir, n);
+      fs.writeFileSync(p, toCrlf(fs.readFileSync(p)));
+    }
   }
 
   // 古いキャッシュは最新2世代だけ残す。今回入れた版は必ず残す
@@ -241,6 +286,8 @@ async function main() {
   }
   let envText = "# Threads運用アシスタントの起動設定。インストーラーが作成。データの置き場所はここで決まる\n" + `THREADS_DATA_DIR=${DATA}\n`;
   if (PORT !== "4173") envText += `PORT=${PORT}\n`;
+  // 5分ごとの起動(start-hidden.vbs)は PATH の node を使っていた。PATH が変わっても動くよう、導入に使った node の場所を書く
+  envText += `THREADS_NODE=${nodeExe}\n`;
   fs.writeFileSync(path.join(APP, "threads-ops.env"), envText, "utf8");
   say(`本体を配置しました: ${APP}`);
 
@@ -252,6 +299,10 @@ async function main() {
     const r = spawnSync("powershell", ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", path.join(APP, "register-autostart.ps1")], { encoding: "utf8", windowsHide: true });
     const taskName = env.THREADS_TASK_NAME || "ThreadsOpsAssistant";
     const q = spawnSync("schtasks", ["/Query", "/TN", taskName], { encoding: "utf8", windowsHide: true });
+    // register-autostart.ps1 の警告(繰り返しが入らない・次回実行が無い)は、登録できていても自動復帰が効かない印。画面と記録に出す
+    for (const line of ((r.stdout || "") + "\n" + (r.stderr || "")).split(/\r?\n/)) {
+      if (/警告|WARNING|registered:/i.test(line)) say(`  ${line.trim()}`);
+    }
     if (q.status === 0) {
       say("自動起動を登録しました");
     } else {
@@ -297,8 +348,22 @@ async function main() {
     say(`ポート ${PORT} を、別のプログラムがすでに使っています（以前に ZIP で入れた運用アシスタントが動いている、など）。`);
     fail("そのプログラムを止めてから、同じ1行をもう一度貼ってください。ZIP 版なら、起動したときに出た黒い画面を閉じると止まります。");
   }
+  // 起動はふだんどおり start-hidden.vbs(黒い画面を出さない)。wscript が無効・止められたときは、node で start.js を直接起動する
+  // (2026-12-07 洗い出し #1: 起動の経路が wscript だけで、止められると代わりが無かった)
+  const startDirect = () => {
+    say("別の方法(node で直接)で起動します");
+    const child = spawn(nodeExe, [path.join(APP, "start.js")], { cwd: APP, detached: true, stdio: "ignore", windowsHide: true, env: { ...env, THREADS_NO_BROWSER: "1" } });
+    child.on("error", (e) => say(`  node での起動にも失敗しました: ${e.message}`));
+    child.unref();
+  };
+  let usedDirect = false;
   if (!ours) {
-    spawn("wscript.exe", ["//nologo", path.join(APP, "start-hidden.vbs")], { cwd: APP, detached: true, stdio: "ignore", windowsHide: true }).unref();
+    const w = spawn("wscript.exe", ["//nologo", path.join(APP, "start-hidden.vbs")], { cwd: APP, detached: true, stdio: "ignore", windowsHide: true });
+    w.on("error", (e) => {
+      say(`画面なしでの起動ができませんでした: ${e.message}`);
+      if (!usedDirect) { usedDirect = true; startDirect(); }
+    });
+    w.unref();
   }
 
   // --- 7. 検証: 必須ファイルと本体の疎通 ---
@@ -309,31 +374,58 @@ async function main() {
     path.join(installPath, "hooks", "session-start.ps1"),
     ...["server.js", "threads-ops.env", "stop.ps1", "uninstall.ps1", "起動.cmd", "開く.cmd", "停止.cmd", "アンインストール.cmd"].map((n) => path.join(APP, n)),
   ];
+  let missing = 0;
   for (const f of must) {
     if (!fs.existsSync(f)) {
       say(`エラー: ${f} が作成されませんでした`);
+      missing++;
       verifyOk = false;
     }
   }
-  // 初回の起動は PC によって40秒を超える(2026-12-07 重い PC で実測: 40秒では間に合わず、少し後に起動していた)。90秒まで待つ
-  let up = false;
-  for (let i = 0; i < 90 && !up; i++) {
-    up = await probe(PORT);
-    if (!up) await sleep(1000);
+  if (missing) say("  ファイルが消えている場合は、ウイルス対策ソフトが取り除いた可能性があります。ウイルス対策ソフトの「隔離」や「履歴」に Threads や node の名前が出ていないか見てください。");
+  // 初回の起動は PC によって40秒を超える(2026-12-07 重い PC で実測: 40秒では間に合わず、少し後に起動していた)。
+  // 60秒待って応答が無ければ node で直接の起動を試し、さらに60秒待つ
+  const waitUp = async (sec) => {
+    for (let i = 0; i < sec; i++) {
+      if (await probe(PORT)) return true;
+      await sleep(1000);
+    }
+    return false;
+  };
+  let up = await waitUp(60);
+  if (!up && !ours && !usedDirect) {
+    usedDirect = true;
+    say("ふだんの方法では本体が起動しませんでした(ウイルス対策ソフトが止めている可能性があります)。");
+    startDirect();
+    up = await waitUp(60);
+    if (up) say("別の方法で起動できました。PC を立ち上げ直したあと画面が開かないときは、開く.cmd ではなく 起動.cmd を使ってください。");
   }
   if (!up) {
-    say(`本体が起動しませんでした。${path.join(DATA, "autostart.log")} と server-error.log を確認してください。`);
+    say(`本体が起動しませんでした。記録: ${path.join(DATA, "server-error.log")}・${path.join(DATA, "autostart.log")}`);
+    try {
+      const tail = fs.readFileSync(path.join(DATA, "server-error.log"), "utf8").split(/\r?\n/).filter(Boolean).slice(-5);
+      for (const l of tail) say(`  ${l.slice(0, 300)}`);
+    } catch {}
     verifyOk = false;
   }
   if (!verifyOk) {
     say("");
-    fail("インストールに問題が発生しました。もう一度試してください。");
+    fail("インストールに問題が発生しました。同じ1行をもう一度貼っても直らないときは、提供元に連絡してください。");
   }
+
+  // Claude Code か Codex が無いと、入れても話しかける窓口が無い。失敗にはせず、何を入れればよいかを出す(2026-12-07 洗い出し #9)
+  const clients = findClients(spawnSync, env);
+  say(`確認: Claude Code ${clients.claude ? "あり" : "見つからない"} / Codex ${clients.codex ? "あり" : "見つからない"}`);
 
   // --- 完了 ---
   say("");
   say("インストール完了！");
   say("");
+  if (!clients.claude && !clients.codex) {
+    say("注意: この PC に Claude Code も Codex も見つかりませんでした。本体は動いていて、画面はブラウザで使えます。");
+    say("  チャットで操作するには Claude Code（https://claude.ai/download）か Codex を入れて、サインインしてから開いてください。");
+    say("");
+  }
   say("次の手順:");
   say("  1. Claude Code を完全に閉じる（Node.js を今回入れた場合は、Claude Code を動かしているターミナルやエディタごと閉じる）");
   say("  2. Claude Code を再度開く");
