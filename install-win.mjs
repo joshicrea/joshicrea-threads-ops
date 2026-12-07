@@ -13,7 +13,8 @@ import { pathToFileURL } from "node:url";
 
 const REPO = "joshicrea/joshicrea-threads-ops";
 const PLUGIN_KEY = "joshicrea-threads-ops@joshicrea";
-const APP_ITEMS = ["server.js", "research.js", "license.js", "license_public.pem", "patterns", "start.js", "watchdog.js", "restart-win.mjs", "package.json", "public", "start-hidden.vbs", "register-autostart.ps1", "stop.ps1", "uninstall.ps1", "README.md", "アンインストール.md", "指示書.md", "relay", "skills", "起動.cmd", "開く.cmd", "停止.cmd", "アンインストール.cmd", "自動起動を登録.cmd", "自動起動を解除.cmd"];
+// start.js は最後に写す(自動更新の途中で止まったとき、前の版の start.js が残って控えから戻せるように。updater.js・start.js の立て直しの前提)
+const APP_ITEMS = ["server.js", "research.js", "license.js", "license_public.pem", "patterns", "watchdog.js", "restart-win.mjs", "updater.js", "package.json", "public", "start-hidden.vbs", "register-autostart.ps1", "stop.ps1", "uninstall.ps1", "README.md", "アンインストール.md", "指示書.md", "relay", "skills", "起動.cmd", "開く.cmd", "停止.cmd", "アンインストール.cmd", "自動起動を登録.cmd", "自動起動を解除.cmd", "start.js"];
 const LOCAL_EXCLUDE = ["data", ".git", "node_modules", "test", "Meta審査申請"];
 const DOWNLOAD_JUNK = ["test", "Meta審査申請", "deploy", "data"];
 
@@ -81,7 +82,16 @@ function readJson(p) {
     fail(`${p} が読めないため、上書きせずに止めました。このファイルを直すか、提供元に連絡してください。`);
   }
 }
-const writeJson = (p, obj) => fs.writeFileSync(p, JSON.stringify(obj, null, 2), "utf8");
+// 一時ファイルに書いてから置き換える。書く途中で止まっても(電源断・自動更新中の終了)、元のファイルは壊れずに残る(2026-12-07 洗い出し #17)。
+// 置き換える前の中身は、最初の1回だけ .bak-threads-ops に控える(利用者自身の設定を戻せるように)
+export function writeJson(p, obj) {
+  const tmp = `${p}.tmp-threads-ops`;
+  fs.writeFileSync(tmp, JSON.stringify(obj, null, 2), "utf8");
+  if (fs.existsSync(p) && !fs.existsSync(`${p}.bak-threads-ops`)) {
+    try { fs.copyFileSync(p, `${p}.bak-threads-ops`); } catch { /* 控えが取れなくても書き込みは続ける */ }
+  }
+  fs.renameSync(tmp, p);
+}
 
 function stamp() {
   const d = new Date();
@@ -434,6 +444,18 @@ async function main() {
   say("  Muse は本体（下の画面と同じアドレス）を、ヘッダ x-threads-ops: 1 と x-threads-caller: muse を付けて呼びます。手順は指示書.md の「Muse が読み手のとき」にあります。");
   say(`  画面: http://localhost:${PORT}`);
   say("");
+  // 手で入れたときは画面をブラウザで開き、動いていることを目で確かめられるようにする(2026-12-07 洗い出し #30)。
+  // 自動更新(THREADS_AUTO_UPDATE_RUN)・ブラウザ抑止・検証用の指定(自動起動の登録を飛ばす)のときは開かない
+  if (shouldOpenBrowser(env)) {
+    try {
+      spawn("cmd.exe", ["/c", "start", "", `http://localhost:${PORT}`], { detached: true, stdio: "ignore", windowsHide: true }).unref();
+      say("画面をブラウザで開きました。開かないときは、上の画面のアドレスをブラウザに貼ってください。");
+    } catch { /* 開けなくても導入は済んでいる */ }
+  }
+}
+
+export function shouldOpenBrowser(env) {
+  return env.THREADS_AUTO_UPDATE_RUN !== "1" && !env.THREADS_NO_BROWSER && env.THREADS_INSTALL_NO_AUTOSTART !== "1";
 }
 
 if (process.argv[1] && pathToFileURL(path.resolve(process.argv[1])).href === import.meta.url) {

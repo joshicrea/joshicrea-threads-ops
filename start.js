@@ -3,7 +3,7 @@
 // 同じフォルダに threads-ops.env（KEY=VALUE・1行1件）があれば、未設定の環境変数だけそこから補う。
 // プラグイン配布ではデータの置き場所（THREADS_DATA_DIR）をここで渡す。
 import { exec } from "node:child_process";
-import { appendFileSync, mkdirSync, readFileSync, existsSync, unlinkSync } from "node:fs";
+import { appendFileSync, mkdirSync, readFileSync, existsSync, unlinkSync, readdirSync, rmSync, cpSync, writeFileSync } from "node:fs";
 import { setPriority, constants as osConstants } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -35,7 +35,87 @@ if (process.env.THREADS_DATA_DIR && resolve(process.env.THREADS_DATA_DIR).toLowe
   process.exit(2);
 }
 
-const { startServer, appendErrorLog } = await import("./server.js");
+// 自動更新の立て直し(12-08 破壊レポート2 致命傷1)。見張り役(updater.js の写し)が入れ替えの途中で電源・再起動ごと止まると、
+// 本体のフォルダが新旧混ざったまま残る。起動のたびにここで見て、控え(data/update-prev)から前の版に戻す。
+// このファイルは導入処理が最後に写すので、途中で止まっても前の版の start.js(この処理を持つ)が残る。ほかのファイルを読み込まずに動く。
+// 戻り値: "none"(何もしない) / "busy"(見張り役が戻している最中。本体を起こさない) / "restored"(戻した)
+function recoverInterruptedUpdate({ afterFailure = false } = {}) {
+  const dataDir0 = process.env.THREADS_DATA_DIR || join(here, "data");
+  const stateFile = join(dataDir0, "update-state.json");
+  let st;
+  try { st = JSON.parse(readFileSync(stateFile, "utf8")); } catch { return "none"; }
+  const g = st.guard;
+  if (!st.pending || !g || g.phase === "ok" || g.phase === "done") return "none";
+  // 見張り役が生きているか。番号は別のプロセスに使い回されるので、段の記録から45分(見張り役の1段の最長より長い)を過ぎていたら居ないとみなす(12-08 破壊レポート3 致命傷1)
+  let alive = false;
+  const fresh = Date.now() - (Date.parse(g.at || "") || 0) < 45 * 60 * 1000;
+  if (fresh) { try { process.kill(g.pid, 0); alive = true; } catch (e) { alive = e.code === "EPERM"; } }
+  // 見張り役が生きている間は任せる。起こさないのは戻している最中(restore)だけ。写している段(install)では導入処理自身がこの start.js で新しい版を起こすので止めない
+  // (12-08 通し試験: install でも止めていたため、導入処理の起動確認が失敗し、正しい版まで巻き戻した)
+  if (alive) return g.phase === "restore" ? "busy" : "none";
+  // 見張り役が居ない。控えを作る途中なら導入処理はまだ走っておらず本体は無傷なので、戻さずに記録だけ片付けて起動する(破壊レポート3 致命傷2)
+  if (g.phase === "backup") {
+    const target = st.pending.target;
+    st.attempts = st.attempts || {};
+    st.attempts[target] = (st.attempts[target] || 0) + 1;
+    st.last = { result: "failed", to: target, reason: "入れ替え前の控えを作る途中で止まっていました(本体は入れ替えていません)", at: new Date().toISOString() };
+    st.retryAfter = new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString();
+    delete st.pending;
+    st.guard = { ...g, phase: "done" };
+    try { writeFileSync(stateFile, JSON.stringify(st, null, 2)); } catch { /* 記録できなくても今の本体で起動する */ }
+    return "none";
+  }
+  // 写している途中・戻している途中なら必ず戻す。新しい版を待つ途中なら、起動に失敗したときだけ戻す
+  if (g.phase === "wait" && !afterFailure) return "none";
+  const backup = join(dataDir0, "update-prev");
+  if (!existsSync(join(backup, "server.js"))) return "none";
+  try {
+    for (const name of readdirSync(backup)) {
+      rmSync(join(here, name), { recursive: true, force: true });
+      cpSync(join(backup, name), join(here, name), { recursive: true, force: true });
+    }
+    const reg = join(dataDir0, "update-prev-registry.json");
+    if (existsSync(reg)) { const r = JSON.parse(readFileSync(reg, "utf8")); if (r.file && typeof r.text === "string") writeFileSync(r.file, r.text); }
+  } catch (e) {
+    appendFileSync(join(dataDir0, "server-error.log"), `[${new Date().toISOString()}] 自動更新の立て直しで控えから戻せませんでした: ${e.message}\n`);
+    return "none";
+  }
+  const target = st.pending.target, from = st.pending.from;
+  st.attempts = st.attempts || {};
+  st.attempts[target] = (st.attempts[target] || 0) + 1;
+  st.last = { result: "failed", to: target, reason: `入れ替えの途中で止まっていた(段: ${g.phase})ので、起動のときに前の版へ戻しました`, at: new Date().toISOString() };
+  st.retryAfter = new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString();
+  st.notice = { level: "error", message: `新しい版 ${target} への入れ替えが途中で止まっていたので、前の版 ${from} に戻しました。投稿・設定はそのままです。24時間後にもう一度試します。` };
+  delete st.pending;
+  st.guard = { ...g, phase: "done" };
+  try { writeFileSync(stateFile, JSON.stringify(st, null, 2)); } catch { /* 記録できなくても戻したフォルダで起動する */ }
+  return "restored";
+}
+
+const recovered = recoverInterruptedUpdate();
+if (recovered === "busy") {
+  console.log("自動更新で本体を入れ替えている最中です。終われば自動で起動します。");
+  process.exit(0);
+}
+if (recovered === "restored") {
+  // 戻したフォルダの start.js で起動し直す(このプロセスが読み込んだのは新旧混ざった方かもしれないため)
+  const { spawn } = await import("node:child_process");
+  spawn(process.execPath, [join(here, "start.js")], { cwd: here, detached: true, windowsHide: true, stdio: "ignore", env: process.env }).unref();
+  process.exit(0);
+}
+
+let startServer, appendErrorLog;
+try {
+  ({ startServer, appendErrorLog } = await import("./server.js"));
+} catch (error) {
+  // 本体が読み込めない(壊れた版・欠けたファイル)。自動更新の途中なら前の版に戻して起動し直す
+  if (recoverInterruptedUpdate({ afterFailure: true }) === "restored") {
+    const { spawn } = await import("node:child_process");
+    spawn(process.execPath, [join(here, "start.js")], { cwd: here, detached: true, windowsHide: true, stdio: "ignore", env: process.env }).unref();
+    process.exit(0);
+  }
+  throw error;
+}
 const port = Number(process.env.PORT || 4173);
 const url = `http://localhost:${port}`;
 const dataDir = process.env.THREADS_DATA_DIR || join(here, "data");

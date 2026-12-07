@@ -29,7 +29,7 @@ AI プロバイダに Muse を選ぶと、本体は文章を作りません。�
 
 ## 2. 始める前に確かめること
 
-1. `threads_status` が通る(本体が動いている)。通らなければ、利用者に本体の起動(`~/.claude/threads-ops/app/起動.cmd`、Mac は `起動.command`)を頼む。自分では起動しない
+1. `threads_status` が通る(本体が動いている)。通らなければ1分待ってもう一度呼ぶ(止まっていれば本体が自動で起動する)。それでも通らなければ、利用者に PC の再起動を頼む。起動.cmd は案内しない。自分では起動コマンドを叩かない
 2. `ai.provider` が `muse`。違えば、利用者に本体の設定画面(http://localhost:4173)の「AIプロバイダ」で Muse を選んで保存してもらう。保存の前に「このツールは文章を作らなくなります。あなたの AI が供給する設定(供給キット)が必要です」という確認が出る
 3. `threads.connected` が true。false なら、先に `skills/threads-setup/SKILL.md` の手順で連携する
 4. `threads_get_settings` で、発信者の名前・プロフィール・文体(writingRules)・テーマ(themes)・見せられるもの(materials)を読む。投稿案は、ここに書かれたことだけを題材にする。書かれていない実績・数字・特典を足さない

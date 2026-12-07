@@ -342,6 +342,8 @@ function renderDashboard() {
   const lic = state.license || {};
   if (state.settings.providerMigratedFrom) todos.push({ text: "以前の AIプロバイダ（Claude API など）は選べなくなったため、Claude Code に切り替えました。Claude Code がこの PC に入っていない場合は、設定で Muse・Codex CLI・Gemini API から選び直してください", goto: "settings", focus: "aiProvider", tone: "warn" });
   if (state.museSupply?.warning) todos.push({ text: state.museSupply.message, goto: "settings", focus: "aiProvider", tone: "danger" });
+  // 文章を作る AI のログイン切れ・利用枠切れ(本体が最後の失敗を覚えている。次に成功すると消える)
+  if (state.aiAccountProblem) todos.push({ text: state.aiAccountProblem.message, goto: "settings", focus: "aiProvider", tone: "danger" });
   if (lic.enforced && !lic.allowed) todos.push({ text: `${lic.message} 自動の投稿・返信・削除は止まっています`, goto: "settings", focus: "licenseKey", tone: "danger" });
   else if (lic.status === "grace" || lic.status === "no_key_grace") todos.push({ text: lic.message, goto: "settings", focus: "licenseKey", tone: "warn" });
   if (countStatus("error")) todos.push({ count: countStatus("error"), text: `エラーになった投稿が${countStatus("error")}件あります。原因を確認して承認し直す`, goto: "queue", filter: "error", tone: "danger" });
@@ -1258,6 +1260,7 @@ function renderSettings() {
   $("#scheduleFromHour").value = s.scheduleFromHour ?? 7;
   $("#scheduleToHour").value = s.scheduleToHour ?? 21;
   $("#autoPublishEnabled").checked = Boolean(s.autoPublishEnabled);
+  $("#autoUpdate").checked = s.autoUpdate !== false;
   $("#autoFetchRepliesEnabled").checked = s.autoFetchRepliesEnabled !== false;
   $("#autoFetchRepliesMinutes").value = s.autoFetchRepliesMinutes || 5;
   $("#autoReplyEnabled").checked = Boolean(s.autoReplyEnabled);
@@ -1464,6 +1467,7 @@ function collectSettings() {
     scheduleFromHour: $("#scheduleFromHour").value,
     scheduleToHour: $("#scheduleToHour").value,
     autoPublishEnabled: $("#autoPublishEnabled").checked,
+    autoUpdate: $("#autoUpdate").checked,
     autoFetchRepliesEnabled: $("#autoFetchRepliesEnabled").checked,
     autoFetchRepliesMinutes: $("#autoFetchRepliesMinutes").value,
     autoReplyEnabled: $("#autoReplyEnabled").checked,

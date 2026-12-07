@@ -12,6 +12,7 @@ import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { homedir } from "node:os";
 import { createInterface } from "node:readline";
+import { spawn } from "node:child_process";
 
 const PORT = Number(process.env.PORT || 4173);
 const BASE = `http://127.0.0.1:${PORT}`;
@@ -33,7 +34,7 @@ const SETTINGS_PROPS = {
   dailyDraftsCount: { type: "integer", description: "確認待ちの下書きを常に何本そろえておくか（0〜12・既定0=作らない）。確認待ちがこの本数を下回ったら、不足分だけ作る。運用代行サロンでは導入のときにお客様ごとに決める。作るのは確認待ちの下書きだけで、承認・予約・自動送信のONはしない" },
   dailyDraftsTime: { type: "string", description: "毎日の下書きを作り始める時刻の目安（日本時間・HH:mm・既定 09:00）。この時刻より前は作らない。過ぎたあとは、確認待ちが本数を下回っているときだけ不足分を作る" },
   aiProvider: { type: "string", enum: ["claude-code", "muse", "codex", "gemini"] }, claudeModel: { type: "string", enum: ["sonnet", "opus", "haiku"] },
-  autoPublishEnabled: { type: "boolean" }, autoFetchRepliesEnabled: { type: "boolean" }, autoFetchRepliesMinutes: { type: "integer" },
+  autoPublishEnabled: { type: "boolean" }, autoUpdate: { type: "boolean" }, autoFetchRepliesEnabled: { type: "boolean" }, autoFetchRepliesMinutes: { type: "integer" },
   autoReplyEnabled: { type: "boolean" }, autoReplyIntervalSec: { type: "integer" }, autoReplyDailyCap: { type: "integer" }, autoInsightsEnabled: { type: "boolean" },
   // アカバン防止ガード（出す前の安全確認）。数値は公式上限以外すべて暫定の目安
   safetyGuardEnabled: { type: "boolean", description: "出す前の安全確認。新規は既定ON・以前から使っているアカウントは既定OFF（推奨はON）。OFFでも公式上限の手前（G1 投稿・G11 返信の24時間件数）は止める。利用者が明示したときだけ変える" },
@@ -82,15 +83,43 @@ function readAccessKey() {
   return "";
 }
 
+// 本体が止まっている(接続を拒まれた)ときは、導入先の本体を自分で1回起こしてから、もう一度つなぐ(2026-12-07 洗い出し #27)。
+// お客様は 起動.cmd を使わず、チャットから使う(林さん 12-07)。固まり(時間切れ)は見張り役に任せ、ここでは起こさない。
+// 起こすのはプラグインの置き場所(~/.claude/plugins/cache/joshicrea/joshicrea-threads-ops/…)から動く MCP だけ。開発用の配置では起こさない
+const APP_DIR = join(homedir(), ".claude", "threads-ops", "app");
+let lastStartAttempt = 0;
+function canAutoStart(error) {
+  const code = error?.cause?.code || error?.code || "";
+  const pluginRoot = join(homedir(), ".claude", "plugins", "cache", "joshicrea", "joshicrea-threads-ops").toLowerCase();
+  return code === "ECONNREFUSED" && here.toLowerCase().startsWith(pluginRoot) && existsSync(join(APP_DIR, "start.js")) && Date.now() - lastStartAttempt > 120_000;
+}
+async function startServerAndWait() {
+  lastStartAttempt = Date.now();
+  const child = spawn(process.execPath, [join(APP_DIR, "start.js")], { cwd: APP_DIR, detached: true, windowsHide: true, stdio: "ignore", env: { ...process.env, THREADS_NO_BROWSER: "1" } });
+  child.on("error", () => {});
+  child.unref();
+  for (let i = 0; i < 30; i++) {
+    await new Promise((r) => setTimeout(r, 1000));
+    try { await fetch(`${BASE}/api/state`, { headers: { "x-threads-ops": "1" }, signal: AbortSignal.timeout(2000) }); return true; } catch { /* まだ */ }
+  }
+  return false;
+}
+
 async function api(path, { method = "GET", body, headers: extraHeaders } = {}) {
   const headers = { "content-type": "application/json", "x-threads-ops": "1", origin: `http://localhost:${PORT}`, ...(extraHeaders || {}) };
   const key = readAccessKey();
   if (key) headers["x-threads-key"] = key;
   let res;
+  const send = () => fetch(`${BASE}${path}`, { method, headers, body: body ? JSON.stringify(body) : undefined, signal: AbortSignal.timeout(310_000) });
   try {
-    res = await fetch(`${BASE}${path}`, { method, headers, body: body ? JSON.stringify(body) : undefined, signal: AbortSignal.timeout(310_000) });
+    res = await send();
   } catch (error) {
-    throw new Error(`運用アシスタント本体（${BASE}）に接続できません。本体が起動していないようです。${START_HINT} を実行するか、PC を再起動してください。（${error.message}）`);
+    let started = false;
+    if (canAutoStart(error)) started = await startServerAndWait();
+    if (started) {
+      try { res = await send(); } catch (again) { error = again; }
+    }
+    if (!res) throw new Error(`運用アシスタント本体（${BASE}）に接続できません。${started ? "自動で起動しましたが、まだ応答がありません。1分ほど待ってからもう一度試してください" : `本体が起動していないようです。PC を再起動してください（ZIP で入れた場合は ${START_HINT}）`}。（${error.message}）`);
   }
   let data = {};
   try {
@@ -124,6 +153,7 @@ function nextStep(s, tokenExpired) {
   if (tokenExpired) return "Threads の連携が期限切れです。threads_auth_url でもう一度連携してください。";
   if (st.aiProvider === "gemini" && !st.geminiApiKey) return "文章を作る AI が使えない設定です。threads_update_settings で aiProvider を claude-code にしてから、threads_ai_check で確かめてください。";
   if (st.aiProvider !== "muse" && !st.lastAiCheckAt) return "文章を作る AI がこの PC で動くか、threads_ai_check で確かめてください（最大3分）。";
+  if (s.aiAccountProblem && st.aiProvider !== "muse") return `${s.aiAccountProblem.message} 利用者が直したら threads_ai_check で確かめてください。`;
   if (!st.brandName || !st.profile) return "発信者情報が空です。初回セットアップ（名前・何をしている人か・文体・最後の一言）を1問ずつ聞いて、threads_update_settings で保存してください。文体は好みを聞く前に、利用者が過去に書いた文章を2〜3本貼ってもらい、そこから決まりごとの下書きを作って本人に確かめてください（手順は threads_guide の「3. はじめて使う人」）。";
   if (st.aiProvider === "muse" && s.museSupply?.warning) return `${s.museSupply.message} 供給キットの手順は skills/threads-muse-supply/SKILL.md です。`;
   if (review) return `承認待ちの投稿が ${review} 件あります。threads_list_posts（status=review）で本文を見せて、承認するか聞いてください。`;
@@ -156,7 +186,7 @@ const tools = [
         safety,
         version: s.version,
         threads: { connected: Boolean(settings.threadsAccessToken) && !tokenExpired, username: settings.threadsUsername || "", tokenExpiresAt: settings.threadsTokenExpiresAt || "", expired: Boolean(tokenExpired) },
-        ai: { provider: settings.aiProvider, lastCheckAt: settings.lastAiCheckAt || "" },
+        ai: { provider: settings.aiProvider, lastCheckAt: settings.lastAiCheckAt || "", ...(s.aiAccountProblem ? { problem: s.aiAccountProblem.message, problemAt: s.aiAccountProblem.at } : {}) },
         ...(s.museSupply?.active ? { supply: { lastTickAt: s.museSupply.lastTickAt, stock: s.museSupply.stock, lowerBound: s.museSupply.lowerBound, warning: s.museSupply.warning, ...(s.museSupply.warning ? { message: s.museSupply.message } : {}) } } : {}),
         automation: { autoPublish: Boolean(settings.autoPublishEnabled), autoFetchReplies: Boolean(settings.autoFetchRepliesEnabled), autoReply: Boolean(settings.autoReplyEnabled), autoReplyPausedUntil: settings.autoReplyPausedUntil || "", scheduleTimes: settings.scheduleTimes || "" },
         sender: { brandName: settings.brandName || "", profileFilled: Boolean(settings.profile), writingRulesFilled: Boolean(settings.writingRules) },
@@ -328,7 +358,7 @@ const tools = [
     inputSchema: { type: "object", properties: {}, additionalProperties: false },
     run: async () => {
       const s = (await api("/api/state")).settings;
-      const pick = ["expectedThreadsUsername", "threadsOAuthExchangeUrl", "aiProvider", "claudeModel", "brandName", "profile", "writingRules", "defaultCta", "scheduleTimes", "dailyDraftsCount", "dailyDraftsTime", "dailyDraftsLastDate", "autoPublishEnabled", "autoFetchRepliesEnabled", "autoFetchRepliesMinutes", "autoReplyEnabled", "autoReplyIntervalSec", "autoReplyDailyCap", "autoInsightsEnabled", "themes", "postsPerDay", "materials", "replyStyle", "campaigns", "safetyDailyPostLimit", "threadsUsername", "threadsTokenExpiresAt", "threadsRedirectUri"];
+      const pick = ["expectedThreadsUsername", "threadsOAuthExchangeUrl", "aiProvider", "claudeModel", "brandName", "profile", "writingRules", "defaultCta", "scheduleTimes", "dailyDraftsCount", "dailyDraftsTime", "dailyDraftsLastDate", "autoPublishEnabled", "autoUpdate", "autoFetchRepliesEnabled", "autoFetchRepliesMinutes", "autoReplyEnabled", "autoReplyIntervalSec", "autoReplyDailyCap", "autoInsightsEnabled", "themes", "postsPerDay", "materials", "replyStyle", "campaigns", "safetyDailyPostLimit", "threadsUsername", "threadsTokenExpiresAt", "threadsRedirectUri"];
       return Object.fromEntries(pick.map((k) => [k, s[k]]));
     }
   },
