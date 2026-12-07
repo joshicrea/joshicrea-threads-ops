@@ -169,6 +169,13 @@ async function api(path, options = {}) {
     await askingAccessKey;
     return api(path, { ...options, noRetry: true });
   }
+  // サロン版で、本体を再起動したあとに開きっぱなしの画面が承認できなくなったとき(画面の証明の値が変わったため)は、読み込み直して取り直す。1回だけ
+  // 30秒に1回まで。読み込み直しても続くときは、下のエラー文を見せる(Cookie が付かないブラウザ設定など)
+  if (res.status === 403 && String(data.error || "").includes("サロン版") && !["INPUT", "TEXTAREA"].includes(document.activeElement?.tagName) && Date.now() - Number(sessionStorage.getItem("salonReloadedAt") || 0) > 30_000) {
+    sessionStorage.setItem("salonReloadedAt", String(Date.now()));
+    window.location.reload();
+    return new Promise(() => {});
+  }
   if (!res.ok) {
     const error = new Error(data.error || `APIエラー（HTTP ${res.status}）`);
     error.detail = data.detail || "";
@@ -200,8 +207,12 @@ async function busy(button, label, task) {
 
 async function loadState({ keepSettingsForm = false } = {}) {
   const data = await api("/api/state");
+  const firstLoad = !stateLoaded;
   Object.assign(state, data);
   stateLoaded = true;
+  // 最初の表示は見せた内容として記録する。以後の読み直しで、内容が変わった・新しく現れた承認待ち・承認済みは「確認した」を押すまで承認に使わない
+  // 予約済み・公開済みだけは自動で確認済みにする(承認の入口ではない)。エラー・却下は、AI が直したあとの「承認し直す」「戻す」で見ていない内容が通らないよう、最初の表示のあとは自動で確認済みにしない
+  for (const post of state.posts) if (firstLoad || ["scheduled", "published"].includes(post.status)) ackPost(post);
   render({ keepSettingsForm });
 }
 
@@ -645,6 +656,7 @@ function renderQueue() {
   $("#clearStaleBtn").hidden = !stale;
   $("#clearStaleBtn").textContent = `${STALE_ERROR_DAYS}日以上前のエラーを片づける（${stale}件）`;
   const shown = posts.slice(0, listLimit.queue);
+  renderedQueueIds = new Set(shown.map((post) => post.id));
   $("#postList").innerHTML = shown.length ? shown.map((post) => {
     const actions = postActions(post).filter(Boolean);
     const isRisky = (a) => a.includes(" danger\"") || a.includes(" publish\"");
@@ -663,7 +675,10 @@ function renderQueue() {
         ${post.theme ? `<span class="post-meta">テーマ: ${escapeHtml(post.theme)}</span>` : ""}
         ${post.campaignId ? `<span class="post-meta">宣伝の期間 ${escapeHtml(shortDay(post.campaignStartDate))}〜${escapeHtml(shortDay(post.campaignEndDate))}</span>` : ""}
       </div>
+      ${needsAck(post) ? `<div class="warn-box">この投稿は、最初に表示したあとで内容が変わったか、新しく追加されました。下の内容を読んでから「内容を確認した」を押すと、承認できます。<button type="button" class="btn small" data-action="ack" data-id="${escapeHtml(post.id)}">内容を確認した</button></div>` : ""}
       <div class="post-text ${["published", "rejected"].includes(post.status) ? "clamp" : ""}">${nl2br(post.text)}</div>
+      ${post.treeText && !["published", "rejected"].includes(post.status) ? `<div class="post-text"><strong>続き（ツリー・公開の2分後に自分の投稿へ返信で出ます）</strong><br>${nl2br(post.treeText)}</div>` : ""}
+      ${!["published", "rejected"].includes(post.status) && (post.mediaUrl || post.altText || post.topicTag) ? `<div class="post-meta">${post.mediaUrl ? `添付: ${escapeHtml(post.mediaUrl)} ` : ""}${post.altText ? `代替テキスト: ${escapeHtml(post.altText)} ` : ""}${post.topicTag ? `トピックタグ: ${escapeHtml(post.topicTag)}` : ""}</div>` : ""}
       ${post.copyOverlapWarning ? `<div class="error-box">参考投稿との一致率が${post.copyOverlapWarning.ratio}%あります（「${escapeHtml(post.copyOverlapWarning.sourceSnippet)}...」と近い）。承認は本文を見直すか、内容を確認したうえで進めてください。</div>` : ""}
       ${post.styleWarnings && post.styleWarnings.length ? `<div class="warn-box">文章の目安: ${post.styleWarnings.map((w) => escapeHtml(friendlyStyleWarning(w))).join(" / ")}。そのまま出せます</div>` : ""}
       ${["published", "rejected"].includes(post.status) ? "" : safetyBlockHtml(post, "post")}
@@ -823,17 +838,47 @@ async function savePost(event) {
     topicTag: $("#editTopicTag").value
   };
   await busy($("#savePostBtn"), "保存中", async () => {
-    if (state.editingId) await api(`/api/posts/${encodeURIComponent(state.editingId)}`, { method: "PUT", body: payload });
+    const editedId = state.editingId;
+    if (editedId) await api(`/api/posts/${encodeURIComponent(editedId)}`, { method: "PUT", body: payload });
     else await api("/api/posts", { method: "POST", body: payload });
     $("#editDialog").close();
     await loadState();
+    // 利用者が自分で直した内容は見た内容として記録する。ただし編集画面に無い欄(ツリーの続き)が変わっていたら記録しない(AI が足した可能性があるため、カードの「内容を確認した」を押してもらう)
+    const edited = editedId ? state.posts.find((post) => post.id === editedId) : null;
+    const before = editedId ? ackedSeen.get(editedId) : null;
+    if (edited && before && String(before.treeText ?? "") === String(edited.treeText ?? "")) ackPost(edited);
     toast("保存しました。");
   });
 }
 
+// 画面が利用者に見せた内容。承認のときに一緒に送り、サーバー側で今の内容と一致するものだけを通す(サロン版)
+// 欄の一覧は server.js の SEEN_FIELDS と同じにする(試験で突き合わせる)
+const SEEN_FIELDS = ["text", "format", "mediaUrl", "topicTag", "altText", "treeText", "scheduledAt"];
+function seenOf(post) {
+  const seen = {};
+  for (const key of SEEN_FIELDS) seen[key] = post[key] ?? "";
+  return seen;
+}
+// 利用者が画面で見た(または「内容を確認した」を押した)内容。承認はこれと一致するときだけ送る。
+// 画面の裏の読み直しで AI が直した内容や新しく足した投稿が、見たことにならないようにする
+const ackedSeen = new Map();
+const minuteKey = (value) => (value ? String(Math.floor(Date.parse(value) / 60000)) : "");
+function seenEqual(a, b) {
+  if (!a || !b) return false;
+  return SEEN_FIELDS.every((key) => (key === "scheduledAt" ? minuteKey(a[key]) === minuteKey(b[key]) : String(a[key] ?? "") === String(b[key] ?? "")));
+}
+const needsAck = (post) => ["review", "approved", "error"].includes(post.status) && !seenEqual(ackedSeen.get(post.id), seenOf(post));
+// 投稿キューに実際に描画した投稿の id。まとめて承認は、描画した(=利用者の目に出た)投稿だけを対象に送る
+let renderedQueueIds = new Set();
+function ackPost(post) { ackedSeen.set(post.id, seenOf(post)); }
+
 async function transition(id, action, button) {
   const post = state.posts.find((item) => item.id === id);
   if (!post) return;
+  if ((action === "approve" || action === "schedule") && needsAck(post)) {
+    toast("この投稿は、最初に表示したあとで内容が変わったか、新しく追加されました。内容を読んで「内容を確認した」を押してから承認してください。", "error", 8000);
+    return;
+  }
   let scheduledAt;
   let reason;
   const past = post.scheduledAt && Date.parse(post.scheduledAt) < Date.now() - 60_000;
@@ -847,7 +892,7 @@ async function transition(id, action, button) {
     if (reason === null) return;
   }
   await busy(button, "処理中", async () => {
-    await api(`/api/posts/${encodeURIComponent(id)}/transition`, { method: "POST", body: { action, scheduledAt, reason } });
+    await api(`/api/posts/${encodeURIComponent(id)}/transition`, { method: "POST", body: { action, scheduledAt, reason, seen: ackedSeen.get(id) } });
     await loadState();
     toast({ approve: "承認しました。", schedule: "予約しました。", unschedule: "予約を解除しました。", reject: "却下しました。", restore: "承認待ちに戻しました。" }[action] || "更新しました。");
   });
@@ -1108,6 +1153,11 @@ function renderAnalysis() {
     ? `<div class="analysis-card"><span>集計対象</span><h3>${latest.size}投稿</h3></div>` + Object.entries(labels).map(([k, label]) => `<div class="analysis-card"><span>${label}</span><h3>${(totals[k] || 0).toLocaleString()}</h3></div>`).join("")
     : `<p class="notice">まだインサイトがありません。公開済みの投稿ができたら「インサイトを取得」を押してください（公開直後は数値が0のことがあります）。</p>`;
 
+  const pi = (state.profileInsights || []).slice(-7).reverse();
+  $("#profileInsightTable").innerHTML = pi.length
+    ? `<table><thead><tr><th>日付</th><th>プロフィール閲覧</th><th>クリック</th></tr></thead><tbody>${pi.map((r) => `<tr><td>${escapeHtml(r.date)}</td><td>${r.profileViews ?? "-"}</td><td>${r.clicks ?? "-"}</td></tr>`).join("")}</tbody></table>`
+    : `<p class="notice">まだ記録がありません。1日1回、自動で取得して記録します。</p>`;
+
   const groupTable = (obj) => {
     const rows = Object.entries(obj).sort((a, b) => b[1].avgViews - a[1].avgViews);
     if (!rows.length) return `<p class="notice">データなし</p>`;
@@ -1215,8 +1265,10 @@ function renderSettings() {
   $("#autoReplyDailyCap").value = s.autoReplyDailyCap || 500;
   $("#autoInsightsEnabled").checked = s.autoInsightsEnabled !== false;
   $("#autoDeleteLowLikesEnabled").checked = Boolean(s.autoDeleteLowLikesEnabled);
-  $("#autoDeleteMaxLikes").value = Number.isInteger(s.autoDeleteMaxLikes) ? s.autoDeleteMaxLikes : 2;
-  $("#autoDeleteMaxReplies").value = Number.isInteger(s.autoDeleteMaxReplies) ? s.autoDeleteMaxReplies : 2;
+  $("#autoDeleteMaxLikes").value = Number.isInteger(s.autoDeleteMaxLikes) ? s.autoDeleteMaxLikes : 3;
+  $("#autoDeleteMaxReplies").value = Number.isInteger(s.autoDeleteMaxReplies) ? s.autoDeleteMaxReplies : 3;
+  autoDeleteMatchShown = s.autoDeleteMatch === "any" ? "any" : "both";
+  renderAutoDeleteRule();
   $("#themeRows").innerHTML = (s.themes || []).map((t) => themeRowHtml(t)).join("") || `<p class="empty" data-empty>まだ登録していません。</p>`;
   $("#campaignRows").innerHTML = (s.campaigns || []).map((c, i) => campaignRowHtml(c, i)).join("") || `<p class="empty" data-empty>まだ登録していません。</p>`;
 }
@@ -1272,6 +1324,21 @@ function campaignRowHtml(c = {}, index = 0) {
     </div>
   </div>`;
 }
+// 自動削除の説明文は、保存されている条件(どちらか/両方)と下の数から組み立てる。
+// 2026-12-06 から新規は「どちらか3」、以前からの人は「両方2」のままなので、固定の文では片方が必ず嘘になる。
+let autoDeleteMatchShown = "both";
+function renderAutoDeleteRule() {
+  const el = $("#autoDeleteRuleText");
+  if (!el) return;
+  const num = (id) => { const n = Number($(id).value); return Number.isInteger(n) && n >= 0 ? n : 3; };
+  const likes = num("#autoDeleteMaxLikes");
+  const replies = num("#autoDeleteMaxReplies");
+  const rule = autoDeleteMatchShown === "any"
+    ? `公開から24時間たって、いいねが${likes}以下、またはコメントが${replies}以下の投稿を削除します（どちらか片方でも当てはまれば削除。いいねが多くてもコメントが${replies}以下なら消えます）。`
+    : `公開から24時間たって、いいねが${likes}以下、かつコメントが${replies}以下の投稿を削除します（どちらかが上の数より多ければ残します）。`;
+  el.textContent = `${rule}画面でONにすると、それより前の投稿も3日に分けて、9〜22時に1件ずつ時間をあけて消します。`;
+}
+
 function collectRows(selector, fields) {
   return $$(selector).map((row) => {
     const item = row.dataset.id ? { id: row.dataset.id } : {};
@@ -1620,7 +1687,7 @@ function bindEvents() {
 
   // 投稿生成
   $("#generateBtn").addEventListener("click", (e) => busy(e.currentTarget, "生成中（1分ほど）", async () => {
-    const payload = { goal: $("#goalInput").value, topic: $("#topicInput").value, date: $("#dateInput").value, count: Number($("#countInput").value || 8) };
+    const payload = { goal: $("#goalInput").value, topic: $("#topicInput").value, date: $("#dateInput").value, count: Number($("#countInput").value || 3) };
     const result = await api("/api/generate-posts", { method: "POST", body: payload });
     await loadState();
     $("#generateResultPanel").hidden = false;
@@ -1665,7 +1732,10 @@ function bindEvents() {
   $("#bulkApproveBtn").addEventListener("click", (e) => {
     if (!confirm(`承認待ち${countStatus("review")}件をすべて承認します。内容は確認済みですか。`)) return;
     busy(e.currentTarget, "承認中", async () => {
-      const result = await api("/api/posts/bulk-approve", { method: "POST" });
+      const seen = {};
+      // 内容を確認していない投稿(読み直しで変わった・新しく現れた)は送らない。サーバー側が「承認できなかった」に出す
+      for (const post of state.posts.filter((item) => item.status === "review" && renderedQueueIds.has(item.id) && !needsAck(item))) seen[post.id] = ackedSeen.get(post.id);
+      const result = await api("/api/posts/bulk-approve", { method: "POST", body: { seen } });
       await loadState();
       const skipped = result.skipped || [];
       toast(`${result.count}件を承認しました。${skipped.length ? `\n承認できなかった${skipped.length}件: ${skipped.map((s) => `「${s.text}…」${s.reason}`).join(" / ")}` : ""}`, skipped.length ? "error" : "info", skipped.length ? 12000 : 5000);
@@ -1675,6 +1745,7 @@ function bindEvents() {
     const button = event.target.closest("[data-action]");
     if (!button) return;
     const { action, id } = button.dataset;
+    if (action === "ack") { const target = state.posts.find((post) => post.id === id); if (target) { ackPost(target); render({ keepSettingsForm: true }); } return; }
     if (action === "edit") return openEditor(state.posts.find((post) => post.id === id));
     if (action === "publish") return publishPost(id, button);
     if (action === "safety-override") return safetyOverride("post", id, button);
@@ -1742,6 +1813,7 @@ function bindEvents() {
   });
   $("#settings").addEventListener("input", (e) => {
     if (e.target.closest("#settingsForm, .form-grid")) { settingsDirty = true; $("#settingsDirtyNote").hidden = false; }
+    if (e.target.id === "autoDeleteMaxLikes" || e.target.id === "autoDeleteMaxReplies") renderAutoDeleteRule();
   });
   $("#settings").addEventListener("change", (e) => {
     if (e.target.closest(".setting-row")) markSettingsDirty();

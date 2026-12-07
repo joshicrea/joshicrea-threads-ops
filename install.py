@@ -33,6 +33,11 @@ DATA_DIR = BASE_DIR / "data"
 for d in (CACHE_DIR, APP_DIR, DATA_DIR):
     d.mkdir(parents=True, exist_ok=True)
 DATA_DIR.chmod(0o700)
+# サロン版: --salon か環境変数 THREADS_SALON=1 で、データの置き場にサロン版の印を置く。印があると承認と予約は画面だけで行う。
+# 印は更新しても残る。外すときは当社が手でファイルを消す。印が無い通常版では何も作らない
+if "--salon" in sys.argv or os.environ.get("THREADS_SALON", "") == "1":
+    (DATA_DIR / "salon-edition").touch(exist_ok=True)
+    print("サロン版として設定しました。承認と予約は画面で行います。")
 
 local_source = None
 if "--local-source" in sys.argv:

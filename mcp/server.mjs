@@ -29,6 +29,7 @@ const SETTINGS_PROPS = {
   brandName: { type: "string" }, profile: { type: "string" }, writingRules: { type: "string" }, defaultCta: { type: "string" },
   replyStyle: { type: "string", description: "返信だけの文体（任意）。空なら投稿の文体ルールに合わせる" }, materials: { type: "string", description: "見せられるもの・素材（作品・商品・日常・実績・こだわり。任意）" }, materialFolder: { type: "string", description: "素材フォルダ（このPC上のパス。任意）。中の .md/.txt を読む" },
   scheduleTimes: { type: "string", description: "例: 07:00,12:00,20:00（日本時間）" },
+  safetyBlockUrlInPost: { type: "boolean", description: "true=投稿の本文にURL(外部リンク)があれば出す前に止める（新規導入の既定。リンクはコメント欄・プロフィール・固定投稿へ）。宣伝で本文にURLを入れたいと利用者が明示したときだけ false にする。変える前に、本文URLは表示が伸びにくい目安であることを一言添える" },
   dailyDraftsCount: { type: "integer", description: "確認待ちの下書きを常に何本そろえておくか（0〜12・既定0=作らない）。確認待ちがこの本数を下回ったら、不足分だけ作る。運用代行サロンでは導入のときにお客様ごとに決める。作るのは確認待ちの下書きだけで、承認・予約・自動送信のONはしない" },
   dailyDraftsTime: { type: "string", description: "毎日の下書きを作り始める時刻の目安（日本時間・HH:mm・既定 09:00）。この時刻より前は作らない。過ぎたあとは、確認待ちが本数を下回っているときだけ不足分を作る" },
   aiProvider: { type: "string", enum: ["claude-code", "muse", "codex", "gemini"] }, claudeModel: { type: "string", enum: ["sonnet", "opus", "haiku"] },
@@ -37,7 +38,7 @@ const SETTINGS_PROPS = {
   // アカバン防止ガード（出す前の安全確認）。数値は公式上限以外すべて暫定の目安
   safetyGuardEnabled: { type: "boolean", description: "出す前の安全確認。新規は既定ON・以前から使っているアカウントは既定OFF（推奨はON）。OFFでも公式上限の手前（G1 投稿・G11 返信の24時間件数）は止める。利用者が明示したときだけ変える" },
   safetyMaxPostsPer24h: { type: "integer", description: "G1 24時間の公開数の上限（公式250の手前・既定200）" },
-  safetyDailyPostLimit: { type: "integer", description: "G2 1日（直近24時間）の投稿の上限。超えるなら止める（既定10・1〜250）。Meta は基準を公開していません。多くするほど止められやすくなる目安" },
+  safetyDailyPostLimit: { type: "integer", description: "G2 1日（直近24時間）の投稿の上限。超えるなら止める（新規導入の既定6・2026-12-06より前から使っている人は10のまま・1〜250）。Meta は基準を公開していません。多くするほど止められやすくなる目安" },
   safetySurgeRatio: { type: "number", description: "G3 急増の倍率（注意・既定2・1〜10・小数第1位まで。例: 1.5）" },
   safetyMinIntervalMinutes: { type: "integer", description: "G4 投稿の最小間隔（分・既定10）" },
   safetySimilarBlockPct: { type: "integer", description: "G5 自分の過去投稿との一致率で止める%（既定70）" },
@@ -179,7 +180,7 @@ const tools = [
   },
   {
     name: "threads_generate_posts",
-    description: "投稿案を AI で生成して「承認待ち」に入れる（外部には出ない）。goal=投稿の目的、topic=テーマ（省略可。設定に発信テーマがあり topic を省略すると、テーマを比率と「N日に1回」どおりに自動で割り当てる。発信テーマが無ければ聞いてから渡す）、count=本数（1〜12・既定8）、date=投稿日（YYYY-MM-DD・省略なら明日以降の予約枠）。生成後は threads_list_posts で本文を確認し、利用者に承認を求める。",
+    description: "投稿案を AI で生成して「承認待ち」に入れる（外部には出ない）。goal=投稿の目的、topic=テーマ（省略可。設定に発信テーマがあり topic を省略すると、テーマを比率と「N日に1回」どおりに自動で割り当てる。発信テーマが無ければ聞いてから渡す）、count=本数（1〜12・既定3）、date=投稿日（YYYY-MM-DD・省略なら明日以降の予約枠）。生成後は threads_list_posts で本文を確認し、利用者に承認を求める。",
     inputSchema: { type: "object", properties: { goal: { type: "string" }, topic: { type: "string" }, count: { type: "integer", minimum: 1, maximum: 12 }, date: { type: "string" } }, required: ["goal"], additionalProperties: false },
     run: async (args) => {
       const r = await api("/api/generate-posts", { method: "POST", body: args });
@@ -188,7 +189,7 @@ const tools = [
   },
   {
     name: "threads_add_post",
-    description: "投稿を1件、承認待ちで足す(外部には出ない)。AI プロバイダが Muse のとき、Muse(あなたの AI)が書いた投稿案を本体へ渡す道具。text=本文(500字まで)、category=カテゴリ(省略可)、topicTag=トピックタグ(省略可・#なし)、theme=発信テーマ名(省略可。threads_get_settings の themes の name)、scheduledAt=予約時刻(省略可・ISO 8601)。scheduledAt を付けて自動送信がONなら、承認と予約まで進めて「予約済み」で登録する(OFF・安全確認や案件ルールで予約できないときは承認待ちのまま入り、note に理由が返る)。scheduledAt は、利用者が「承認なしで予約まで進めてよい」と明確に言っているときだけ付ける。付けなければ、次の空いている枠の日時が入って承認待ちに置かれ、利用者が承認すると(自動送信がONなら)予約される。同じ本文がすでにある・本文が空・文字数超過・案件ルール違反・安全確認で止まる内容・読めない/過去の予約時刻は、登録せず断る。返信文の供給はこの道具ではなく threads_set_reply で足りる(コメントの下書きを差し替える。送信は利用者の指示があってから threads_reply)。返り値の id で threads_list_posts から確かめられる。",
+    description: "投稿を1件、承認待ちで足す(外部には出ない)。AI プロバイダが Muse のとき、Muse(あなたの AI)が書いた投稿案を本体へ渡す道具。text=本文(500字まで)、category=カテゴリ(省略可)、topicTag=トピックタグ(省略可・#なし)、theme=発信テーマ名(省略可。threads_get_settings の themes の name)、scheduledAt=予約時刻(省略可・ISO 8601)。scheduledAt を付けて自動送信がONなら、承認と予約まで進めて「予約済み」で登録する(OFF・安全確認や案件ルールで予約できないときは承認待ちのまま入り、note に理由が返る)。scheduledAt は、利用者が「承認なしで予約まで進めてよい」と明確に言っているときだけ付ける。サロン版では、scheduledAt を付けても承認待ちに固定される(利用者が本文を見て承認すると、その時刻で予約される)。付けなければ、次の空いている枠の日時が入って承認待ちに置かれ、利用者が承認すると(自動送信がONなら)予約される。同じ本文がすでにある・本文が空・文字数超過・案件ルール違反・安全確認で止まる内容・読めない/過去の予約時刻は、登録せず断る。返信文の供給はこの道具ではなく threads_set_reply で足りる(コメントの下書きを差し替える。送信は利用者の指示があってから threads_reply)。返り値の id で threads_list_posts から確かめられる。",
     inputSchema: { type: "object", properties: { text: { type: "string" }, category: { type: "string" }, topicTag: { type: "string" }, theme: { type: "string" }, scheduledAt: { type: "string" } }, required: ["text"], additionalProperties: false },
     run: async ({ text, category, topicTag, theme, scheduledAt }) => {
       const body = { text, ...(category ? { category } : {}), ...(topicTag ? { topicTag } : {}), ...(theme ? { theme } : {}), ...(scheduledAt ? { scheduledAt } : {}) };

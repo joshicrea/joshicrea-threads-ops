@@ -7,6 +7,10 @@ import { appendFileSync, mkdirSync, readFileSync, existsSync, unlinkSync } from 
 import { setPriority, constants as osConstants } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import net from "node:net";
+
+// 接続の1回の打ち切りを既定の 250ms から延ばす(理由は server.js の同じ1行)
+net.setDefaultAutoSelectFamilyAttemptTimeout?.(5000);
 
 // タスクスケジューラ経由の起動は低優先度（BelowNormal）を引き継ぎ、PCが忙しいと画面が10秒超かかった（2026-10-18）。通常に戻す。
 // 上げられない環境（権限など）では今の優先度のまま動かす。

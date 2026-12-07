@@ -24,12 +24,48 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { findChrome, verifyCandidates, filterCandidates, reactionScore, MAX_VERIFY as MAX_VERIFY_PAGES, MAX_VERIFY_MULTI } from "./research.js";
 import { emptyLicenseState, licenseCheckDue, licenseConfigured, licenseDecision, resolveLicenseUrl, runLicenseCheck, LICENSE_NO_KEY_GRACE_DAYS } from "./license.js";
+import net from "node:net";
+
+// Node は IPv6 と IPv4 を順に試すとき、1回の接続を既定 250ms で打ち切る。IPv6 が届かない回線で IPv4 の接続が 250ms を超えると
+// ETIMEDOUT になり、予約投稿の本人確認や返信の取得が失敗した(2026-12-01 実測: 40回中22回失敗、5000ms にすると0回)。
+net.setDefaultAutoSelectFamilyAttemptTimeout?.(5000);
 
 const ROOT = fileURLToPath(new URL(".", import.meta.url));
 const PUBLIC_DIR = join(ROOT, "public");
 // テストや複数インスタンスでデータ置き場を分けたいときは THREADS_DATA_DIR で上書きできる。
 const DATA_DIR = process.env.THREADS_DATA_DIR || join(ROOT, "data");
 const DB_PATH = join(DATA_DIR, "db.json");
+// サロン版の印。当社が導入のときにデータの置き場へ置く空のファイル。画面・API・MCP からは作れないし外せない(更新でも残る)。
+// あるパソコンでは、AI が予約時刻を付けて足した投稿も承認待ちに固定する(人の承認を通さずに予約しない)。
+const SALON_MARKER_PATH = join(DATA_DIR, "salon-edition");
+// サロン版では、承認・予約・まとめて承認は、画面からの操作だけ受ける。「画面から」の証拠は、画面(index.html)を配信するときに
+// サーバーが発行する、推測できない値(起動ごとに作り直す)の Cookie(HttpOnly・SameSite=Strict)。固定の見出しでは AI も付けられるので使わない。
+// MCP の道具は画面を開かないので Cookie を持たず、AI が「追加→承認」と2回呼んでも承認待ちのまま残る。再投稿と返信の自動送信は、サロン版では動かさない。
+// 限界: 同じパソコンで画面のページを自分で取りに行って Set-Cookie を読み、付けて送る AI までは防げない(そこまでするのは事故ではなく意図)。
+const SCREEN_TOKEN = randomBytes(32).toString("hex");
+// Cookie はポートを区別しないので、複数の本体(アカウント別のポート)が同じ名前で上書きし合わないよう、名前に待ち受けのポートを入れる(Host の値から取る)
+const screenCookieName = (headers) => `threads_ui_${String(headers?.host || "").match(/:(\d{1,5})$/)?.[1] || "80"}`;
+const isSalonEdition = () => existsSync(SALON_MARKER_PATH);
+function fromScreen(headers) {
+  const name = screenCookieName(headers);
+  const m = String(headers?.cookie || "").split(";").map((s) => s.trim()).find((s) => s.startsWith(`${name}=`));
+  const got = Buffer.from(m ? m.slice(name.length + 1) : "");
+  const want = Buffer.from(SCREEN_TOKEN);
+  return got.length === want.length && timingSafeEqual(got, want);
+}
+const SALON_SCREEN_ONLY = "サロン版では、承認・予約・今すぐ公開・返信の送信・安全確認の解除・コメントの非表示・予約日時や自動送信の変更・保留した予約の決定は、運用アシスタントの画面で利用者が行います。AI からはできません。画面での操作を案内してください。画面で押してもこの表示が出るときは、画面を読み込み直してください。";
+// 画面で承認するときは、画面が見せた本文と今の本文が同じものだけを通す(AI が表示のあとに本文を直す・足す抜け道を塞ぐ)
+// 公開に効く内容の欄(承認後に変わったら承認待ちに戻す欄と同じ)＋予約日時(分単位)。画面の seenOf と同じ欄にする(試験で突き合わせる)
+const SEEN_CONTENT_FIELDS = ["text", "format", "mediaUrl", "topicTag", "altText", "treeText"];
+const SEEN_FIELDS = [...SEEN_CONTENT_FIELDS, "scheduledAt"];
+const minuteOf = (value) => (value ? Math.floor(Date.parse(value) / 60000) : "");
+const seenMatches = (post, seen) => !!seen && typeof seen === "object"
+  && SEEN_CONTENT_FIELDS.every((key) => String(post[key] ?? "") === String(seen[key] ?? ""))
+  && minuteOf(post.scheduledAt) === minuteOf(seen.scheduledAt);
+const SALON_CONTENT_CHANGED = "画面で見た内容と、今の内容が変わっているか、画面に表示されていない投稿です。投稿キューでその投稿を開き、内容を読んで「内容を確認した」を押してから承認してください。";
+function assertSalonScreenOnly(headers) {
+  if (isSalonEdition() && !fromScreen(headers)) throw new HttpError(403, SALON_SCREEN_ONLY);
+}
 const ERROR_LOG_PATH = join(DATA_DIR, "server-error.log");
 const PORT = Number(process.env.PORT || 4173);
 // 1人用ローカルツール。127.0.0.1 にだけ待ち受け、LAN内の他端末からは到達させない。
@@ -105,7 +141,7 @@ const MIME_TYPES = {
 
 export const POST_STATUSES = ["review", "approved", "scheduled", "published", "rejected", "error"];
 export const THREADS_TEXT_LIMIT = 500;
-const CONTENT_FIELDS = ["text", "category", "format", "mediaUrl", "altText", "topicTag", "scheduledAt", "strategyMemo", "theme", "hookType", "patternId"];
+const CONTENT_FIELDS = ["text", "category", "format", "mediaUrl", "altText", "topicTag", "scheduledAt", "strategyMemo", "theme", "hookType", "patternId", "treeText"];
 const DEFAULT_SCOPES = "threads_basic,threads_content_publish,threads_read_replies,threads_manage_replies,threads_manage_insights,threads_keyword_search,threads_profile_discovery";
 // 方式B（提供元の中継で連携）の標準。キーワード検索・他アカウント閲覧は Meta の審査が別に要るため含めない
 const HOSTED_DEFAULT_SCOPES = "threads_basic,threads_content_publish,threads_read_replies,threads_manage_replies,threads_manage_insights";
@@ -157,8 +193,11 @@ const defaultSettings = {
   autoInsightsEnabled: true,
   autoDeleteLowLikesEnabled: false,
   autoDeleteAfterHours: 24,
-  autoDeleteMaxLikes: 2,
-  autoDeleteMaxReplies: 2, // 2026-11-09 林さん確定: 既定は2/2。いいねかコメントのどちらかが3以上なら残し、両方とも2以下のときだけ削除する（いいね3・コメント0は残す）。自動削除の既定はOFFのまま（利用者が自分でONにする）。旧: 2026-10-29 は0/0、2026-11-05 は「どちらか一方でも上限以下なら削除」。旧既定は9/9（2026-10-03）で、公開投稿の大半を24時間で消していた（監査FT-15）
+  autoDeleteMaxLikes: 3,
+  autoDeleteMaxReplies: 3, // 2026-12-06 新規導入の既定を3/3・どちらか(D-20261206-029 林さん「既定値もマニュアルも合わせる」)。鍵の無い既存データは loadDb で旧既定(2/2・両方)を書く。以下は旧経緯: 2026-11-09 林さん確定: 既定は2/2。いいねかコメントのどちらかが3以上なら残し、両方とも2以下のときだけ削除する（いいね3・コメント0は残す）。自動削除の既定はOFFのまま（利用者が自分でONにする）。旧: 2026-10-29 は0/0、2026-11-05 は「どちらか一方でも上限以下なら削除」。旧既定は9/9（2026-10-03）で、公開投稿の大半を24時間で消していた（監査FT-15）
+  autoDeleteMatch: "any", // "both"=いいね・コメントの両方が上限以下なら削除（11-09確定・旧既定） / "any"=どちらか一方が上限以下なら削除（2026-12-04 林さん指示: 林・レジュの2口座だけ）
+  autoDeleteBacklogUntil: "", // この時刻まではONにする前に公開した投稿も対象にする（過去分の整理）。空なら過去分は消さない
+  autoDeletePaced: false, // true: 1回1件・次の削除まで20〜60分ランダム・9〜22時だけ（まとめて消さない）
   lastAutoDeleteFailureAt: "",
   autoDeleteEnabledAt: "",
   autoDeleteBlockedToken: "",
@@ -179,7 +218,7 @@ const defaultSettings = {
   profile: "",
   writingRules: "断言しすぎない。体験談を起点にする。最後はコメントしやすい問いで終える。",
   defaultCta: "",
-  scheduleTimes: ["07:00", "09:00", "11:00", "13:00", "15:00", "17:00", "19:00", "21:00"],
+  scheduleTimes: ["07:00", "09:00", "12:00", "15:00", "18:00", "21:00"], // 2026-12-06 新規導入は6枠(D-20261206-029)。旧既定の8枠は LEGACY_DEFAULTS
   dailyDraftsCount: 0, // 確認待ち(review)の下書きを常に何本そろえておくか（0〜12・0=作らない）。確認待ちがこの本数を下回ったら、不足分だけ作る。運用代行サロンでは導入のときにお客様ごとに決める。作るのは確認待ちの下書きだけで、承認・予約・自動送信のONはしない
   dailyDraftsTime: "09:00", // 毎日の下書きを作り始める時刻の目安（JST・HH:mm）。この時刻より前は作らない。この時刻を過ぎたあとは、確認待ちが本数を下回っているときだけ、次の時計で不足分を作る
   dailyDraftsLastDate: "", // 最後に作った日（JST・YYYY-MM-DD）。同じ日に2回作らない判定に使う。画面からは変えない
@@ -200,16 +239,23 @@ const defaultSettings = {
   repostMinViews: 500, // 閲覧数がこの数以上の投稿だけを対象にする
   repostCooldownDays: 14, // 同じ投稿を次にリポストするまで空ける日数
   nextRepostAt: "", // 次にリポストしてよい時刻（内部用）
+  repostAboutPostIds: [], // 成功をはさまず code 100 で断られた投稿の id（内部用）
+  repostIdleNotedUntil: "", // 「全部外れて休んでいる」を次に記録してよい時刻（内部用）
   rebuzzCooldownDays: 7, // 同じ投稿を再投稿してから、次に再投稿するまで空ける日数（公開から3日未満の投稿は数字が育っていないので対象にしない）
   // アカバン防止ガード（出す前の安全確認）。数値は公式上限（投稿250・返信1,000／24時間）以外すべて暫定の目安（2026-10-21・林さん確定待ち）
   safetyGuardEnabled: true, // 新規だけON。鍵の無い既存データは loadDb でOFFにする。OFFでも公式上限（G1・G11）は効く
   safetyMaxPostsPer24h: 200, // G1 公式250の手前で止める
-  safetyDailyPostLimit: 10, // G2 1日（直近24時間）の投稿の上限。アカウントの若さに関係なく、超えるなら止める。Meta は基準を公開していないので目安（林さん確定 2026-10-21: 既定10・あとは自分で設定）
+  safetyDailyPostLimit: 6, // 2026-12-06 新規導入は6(D-20261206-029)。鍵の無い既存データは旧既定10。G2 1日（直近24時間）の投稿の上限。アカウントの若さに関係なく、超えるなら止める。Meta は基準を公開していないので目安（林さん確定 2026-10-21: 既定10・あとは自分で設定）
   safetySurgeRatio: 2, // G3 前の24時間の何倍を超えたら注意
   safetyMinIntervalMinutes: 10, // G4 直前の投稿との最小間隔（分）
   safetySimilarBlockPct: 70, // G5 自分の過去投稿（直近500件）との一致率がこれ以上なら止める
   safetySimilarWarnPct: 45, // G5 これ以上なら注意
   safetyLinkWarnCount: 3, // G6 直近10本のうちURL入りがこの本数以上で注意
+  lateCtaText: "", // 伸びた投稿のコメント欄に後から付けるCTAの文面。空なら付けない（文面は本人が確認して入れる）。Threads集客セミナー12-03: 閲覧2,000＋コメントで早期CTA
+  lateCtaMinViews: 2000, // 後からCTAを付ける閲覧数の下限
+  shadowbanAutoThrottle: false, // true: 閲覧の急落（シャドーバンの疑い）を検知したら、72時間は1日1本に抑える（G2）。2026-12-04 林・レジュの2口座だけON（Threads集客セミナー12-03: 表示が1桁・急落なら1日1本に落とす）
+  shadowbanSuspectedAt: "", // 疑いを検知した時刻（本体だけが書く）
+  safetyBlockUrlInPost: true, // G6 true: 親投稿の本文にURLがあれば止める（リンクはコメント欄・プロフィール・固定投稿へ）。販売版の新規導入だけ既定ON（Threads集客セミナー12-03 鉄則1・2026-12-06）。鍵の無い既存データは loadDb でfalseにする
   safetyBannedWords: "", // G9 アカウントごとの追加の禁止語（改行・カンマ区切り）。例（ペット）: お譲りします, 里親募集, 生体販売
   safetyReplySimilarPct: 80, // G10 自動返信が直近20件の返信とこれ以上一致なら止める
   safetyReplyMaxPer24h: 800, // G11 公式1,000の80%で止める
@@ -220,12 +266,22 @@ const defaultSettings = {
 };
 
 const SCHEMA_VERSION = 2; // db.json の形式番号。上げたら loadDb の移行処理に追記する
+// 2026-12-06 より前の既定値。鍵の無い既存データ(投稿あり)に書き、既存のお客様の動きを変えない(D-20261206-029・loadDb)
+const LEGACY_DEFAULTS_20261206 = {
+  safetyDailyPostLimit: 10,
+  scheduleTimes: ["07:00", "09:00", "11:00", "13:00", "15:00", "17:00", "19:00", "21:00"],
+  autoDeleteMaxLikes: 2,
+  autoDeleteMaxReplies: 2,
+  autoDeleteMatch: "both",
+};
+
 const defaultDb = {
   schemaVersion: SCHEMA_VERSION,
   settings: { ...defaultSettings },
   posts: [],
   replies: [],
   insights: [],
+  profileInsights: [], // プロフィールの閲覧数・クリック数の日次記録 {date, profileViews, clicks}（90日分）
   research: [],
   references: [],
   referenceAnalysis: null,
@@ -248,12 +304,47 @@ const defaultDb = {
 // 書き込みは一時ファイル→rename で、途中終了しても壊れたJSONが残らないようにする。
 // ---------------------------------------------------------------------------
 let dbChain = Promise.resolve();
+// 保存が再試行の後も失敗したときの状態（未保存の印）。捨てると「公開済み」等の記録が消え、次の巡回で二重に公開しうる（2026-12-05 COO割当）。
+// 印が立っている間は、ファイルではなくこの状態の写しから読み書きを始め、書き込みのたび・読み取りは10秒に1回、書き直しを試す。
+// 取りこぼす型: 未保存のまま本体が落ちたら、その変更は失われる（メモリにしか無いため）
+let unsavedDb = null;
+let unsavedInfo = null;
+let lastUnsavedFlushAttempt = 0;
 
 function withDb(fn) {
+  const caller = String(new Error().stack || "").split("\n").slice(2, 5).map((l) => l.trim()).join(" | ").slice(0, 400);
   const run = dbChain.then(async () => {
-    const db = await loadDb();
+    const db = unsavedDb ? structuredClone(unsavedDb) : await loadDb();
     const result = await fn(db);
-    if (result?.save !== false) await saveDb(db);
+    const wantSave = result?.save !== false;
+    if (wantSave || (unsavedDb && Date.now() - lastUnsavedFlushAttempt >= 10_000)) {
+      // 読み取りだけの回に書き直すときは、fn が触った写しではなく保持している状態を書く
+      const target = wantSave ? db : unsavedDb;
+      lastUnsavedFlushAttempt = Date.now();
+      try {
+        await saveDb(target);
+        if (unsavedInfo) await appendErrorLog(new Error(unsavedDb ? `未保存だった状態を書き直しました（${unsavedInfo.since} から未保存・失敗${unsavedInfo.failures}回）。` : `db.json の保存が戻りました（${unsavedInfo.since} から失敗${unsavedInfo.failures}回・送信前の印で止めた分は次の巡回で送り直します）。`)).catch(() => {});
+        unsavedDb = null;
+        unsavedInfo = null;
+      } catch (error) {
+        // 外に出す直前の印（persist: true）は、ファイルに残らないなら付けたことにしない。変更を持たずに例外を返し、送信を止める
+        // （印がメモリにしか無いまま送ると、落ちて再起動したあと予約のまま見えて二重に送る。2026-12-05 破壊レビュー致命傷）
+        if (wantSave && result?.persist === true) {
+          // 印を付けた側が渡した inFlight の鍵を外す（外さないと、ディスクが直っても再起動まで送られない）
+          for (const key of [].concat(result.releaseOnFail || [])) inFlight.delete(key);
+          // 送る前に止めた＝確実に送っていない。送信の診断が「送れたか不明」と取り違えないように段階を付ける
+          if (error && typeof error === "object") { error.stage = "content_gate"; error.outcome = "not_sent"; }
+          // 画面(/api/state.dbUnsaved)と記録にも出す。保持する未保存の状態は変えない
+          unsavedInfo = { ...(unsavedInfo || { since: nowIso() }), lastFailedAt: nowIso(), failures: (unsavedInfo?.failures || 0) + 1, error: String(error?.message || error).slice(0, 300), caller, sendBlockedAt: nowIso() };
+          await appendErrorLog(new Error(`送信前の印を保存できなかったため、送信を止めました。呼び出し元: ${caller}・原因: ${String(error?.message || error).slice(0, 300)}`)).catch(() => {});
+          throw error;
+        }
+        if (wantSave) unsavedDb = structuredClone(db);
+        if (wantSave) rememberSecrets(db.settings || {}); // 未保存でも、新しく入れた鍵をエラーの記録で伏字にする
+        unsavedInfo = { since: unsavedInfo?.since || nowIso(), lastFailedAt: nowIso(), failures: (unsavedInfo?.failures || 0) + 1, error: String(error?.message || error).slice(0, 300), caller };
+        await appendErrorLog(new Error(`db.json を保存できませんでした。変更は捨てずに未保存として保持し、次の読み書きで書き直します。失敗${unsavedInfo.failures}回目・呼び出し元: ${caller}・原因: ${unsavedInfo.error}`)).catch(() => {});
+      }
+    }
     return result?.value;
   });
   dbChain = run.catch(() => {});
@@ -359,6 +450,20 @@ async function loadDb() {
     db.settings.safetyGuardMigration = hasPosts ? "existing-off" : "new-on";
     safetyMigrated = true;
   }
+  // 本文URLを止める既定(G6)も新規(投稿0件)だけON。鍵の無い既存データ(投稿あり)は今の値(false)のまま、1回だけ鍵を書く。明示された値は変えない
+  if (!Object.hasOwn(raw.settings || {}, "safetyBlockUrlInPost")) {
+    db.settings.safetyBlockUrlInPost = (raw.posts || []).length === 0 && !String(raw.settings?.threadsAccessToken || "").trim(); // 新規＝投稿0件かつ未連携。連携済みの古いデータは今の値(false)のまま
+    safetyMigrated = true;
+  }
+  // 2026-12-06 に変えた既定(上限6・枠6・自動削除3/3どちらか)は新規(投稿0件)だけ。鍵の無い既存データ(投稿あり)には旧既定を1回だけ書く。明示された値は変えない(D-20261206-029)
+  // 新規の判定は ⑤ と同じ「投稿0件かつ未連携」。連携済みで投稿0件の古いデータも既存として旧既定を書く(破壊2周目の弱点5)
+  if ((raw.posts || []).length > 0 || String(raw.settings?.threadsAccessToken || "").trim()) {
+    for (const [key, legacy] of Object.entries(LEGACY_DEFAULTS_20261206)) {
+      if (Object.hasOwn(raw.settings || {}, key)) continue;
+      db.settings[key] = structuredClone(legacy);
+      safetyMigrated = true;
+    }
+  }
   db.monitoring = { ...structuredClone(defaultDb.monitoring), ...(raw.monitoring || {}) };
   // 方式B（提供元の中継で連携）の利用者には権限を足さない。中継の許可リストに無い権限を送ると連携が拒否される
   hostedOAuthInUse = !!db.settings.threadsOAuthExchangeUrl;
@@ -389,9 +494,10 @@ async function writeDbFile(db) {
   const tmp = `${DB_PATH}.${process.pid}.tmp`;
   await writeFile(tmp, `${JSON.stringify(db, null, 2)}\n`, "utf8");
   restrictPermissions(tmp, 0o600);
-  // OneDrive 等の同期ロックで rename が一時的に失敗することがあるので短く再試行する
+  // OneDrive 等の同期ロックで rename が一時的に失敗することがあるので再試行する。
+  // 2026-11-27: 合計0.9秒では足りず保存の失敗が記録され続けたため、合計約5秒に延ばした
   let lastError;
-  for (let attempt = 0; attempt < 4; attempt += 1) {
+  for (let attempt = 0; attempt < 8; attempt += 1) {
     try {
       await rename(tmp, DB_PATH);
       lastError = null;
@@ -399,7 +505,7 @@ async function writeDbFile(db) {
     } catch (error) {
       lastError = error;
       if (!["EPERM", "EBUSY", "EACCES"].includes(error.code)) break;
-      await sleep(150 * (attempt + 1));
+      await sleep(Math.min(150 * (attempt + 1), 1000));
     }
   }
   if (lastError) {
@@ -469,7 +575,7 @@ const DIAGNOSTIC_AREAS = new Set([
   "ai_reply_draft", "post_publish", "post_publish_rate_limit", "post_publish_maybe_published"
 ]);
 const DIAGNOSTIC_ENDPOINTS = new Set([
-  "unknown", "ai_provider", "/me", "/me/threads", "/me/threads_publish", "/me/replies", "/keyword_search", "/profile_posts",
+  "unknown", "ai_provider", "/me", "/me/threads", "/me/threads_publish", "/me/threads_insights", "/me/replies", "/keyword_search", "/profile_posts",
   "/{id}", "/{id}/replies", "/{id}/insights", "/{id}/manage_reply", "/oauth/access_token", "/refresh_access_token"
 ]);
 const DIAGNOSTIC_METHODS = new Set(["GET", "POST", "PUT", "PATCH", "DELETE"]);
@@ -2263,13 +2369,19 @@ function selectDraftReferences(db, request) {
 // 守備範囲: 型の選び方と集計だけ。型を使った投稿が伸びるかは、後から typePerformance で測る
 // ---------------------------------------------------------------------------
 // ファイルが無い・壊れている・patterns が空なら空配列。そのとき生成プロンプトは変更前の版と1字も変わらない
+// この口座だけの型（データ置き場の patterns_local.json）も足す。配布物には入らない場所（他者の有料特典など、配れない型はここに置く）
 function loadSharedPatterns() {
-  try {
-    const raw = JSON.parse(readFileSync(process.env.THREADS_PATTERNS_PATH || join(ROOT, "patterns", "patterns.json"), "utf8"));
-    return (Array.isArray(raw?.patterns) ? raw.patterns : []).filter((p) => p && p.id && HOOK_TYPES.includes(p.hookType) && p.skeleton);
-  } catch {
-    return [];
-  }
+  const read = (path) => {
+    try {
+      const raw = JSON.parse(readFileSync(path, "utf8"));
+      return (Array.isArray(raw?.patterns) ? raw.patterns : []).filter((p) => p && p.id && HOOK_TYPES.includes(p.hookType) && p.skeleton);
+    } catch {
+      return [];
+    }
+  };
+  const shared = read(process.env.THREADS_PATTERNS_PATH || join(ROOT, "patterns", "patterns.json"));
+  const ids = new Set(shared.map((p) => p.id));
+  return [...shared, ...read(join(DATA_DIR, "patterns_local.json")).filter((p) => !ids.has(p.id))];
 }
 
 const RECENT_TYPE_WINDOW = 5; // 直近何本の自分の投稿の型を「最近使った」とみなすか
@@ -2756,6 +2868,24 @@ const themedDraftSchema = {
   }
 };
 
+// 本文とツリー（公開2分後にコメント欄へ出す続き）を組で作るときのスキーマと指示（Threads集客セミナー 2026-12-03: 本文3〜8行で結論とフックまで・中身はツリーにぎっしり）
+function withTreeSchema(schema) {
+  const items = schema.properties.posts.items;
+  return { ...schema, properties: { ...schema.properties, posts: { ...schema.properties.posts, items: { ...items, properties: { ...items.properties, tree: { type: "string", description: "親投稿の2分後にコメント欄へ出す続き。親の答えの中身（手順・理由・具体例）を書く" } }, required: [...items.required, "tree"] } } } };
+}
+const TREE_PROMPT = [
+  "",
+  "## ツリー（続き）も組で作る",
+  "- 各投稿に tree を付ける。tree は親投稿の2分後に、自分の投稿へのコメントとして出す続き",
+  "- 親投稿(text): 1行目は35〜45字で、読者が主語・浅い悩み・数字を1つ・言い切り。本文は3〜8行（150〜250字）で、結論と『続きはツリーで』と分かる一言まで",
+  `- tree: 親で約束した中身（手順・理由・具体例）を、改行を多めに200〜450字で書く（上限${THREADS_TEXT_LIMIT}字）。外部のURLは書かない`,
+  "- 発信者の情報と過去の投稿に書かれた事実だけを使う。数字・実績・お客様の声を作らない",
+  "- 字数・行数はノウハウ指示が優先する。上の「文体ルール」にある字数・行数の指定（例: 全体40〜60字・3行程度）は、この投稿には当てはめない。口調・禁止語など字数以外の文体ルールはそのまま守る"
+].join("\n");
+function buildGenerationPrompt(db, request, withTree) {
+  return buildDraftPrompt(db, request) + (withTree ? `\n${TREE_PROMPT}` : "");
+}
+
 // 文体ルール(writingRules)に「絵文字を使う」と書いてあるアカウントだけ、絵文字・「！」「？」を使う文体にする。
 // 書いていなければ従来どおり絵文字を使わない（林大地側の既存の文体を変えない）。
 function allowsEmoji(settings) {
@@ -3001,7 +3131,11 @@ function normalizePost(input) {
     // 型の記録（共有ライブラリと型別実績の集計に使う）。HOOK_TYPES 以外は捨てる
     ...(HOOK_TYPES.includes(input.hookType) ? { hookType: input.hookType } : {}),
     ...(input.patternId ? { patternId: String(input.patternId).slice(0, 60) } : {}),
-    ...(input.campaignId ? { campaignId: String(input.campaignId).slice(0, 40), campaignStartDate: String(input.campaignStartDate || ""), campaignEndDate: String(input.campaignEndDate || "") } : {})
+    // ツリー: 親投稿の公開から2分後に、自分の投稿への返信として出す続き（Threads集客セミナー 2026-12-03 の型）。送った記録は編集で消さない
+    ...(String(input.treeText || "").trim() ? { treeText: String(input.treeText).trim().slice(0, THREADS_TEXT_LIMIT) } : {}),
+    ...Object.fromEntries(["treeThreadsId", "treePostedAt", "treeAttempts", "treeRetryAfter", "treeUncertainAt", "treeSendingAt", "treeError"].filter((k) => input[k] !== undefined && input[k] !== "").map((k) => [k, input[k]])),
+    ...(input.campaignId ? { campaignId: String(input.campaignId).slice(0, 40), campaignStartDate: String(input.campaignStartDate || ""), campaignEndDate: String(input.campaignEndDate || "") } : {}),
+    ...(input.campaignId && input.campaignLinkInBody === true ? { campaignLinkInBody: true } : {}) // 宣伝で利用者が「本文にURLを入れる」を明示した投稿の印（G6 の本文URL停止から外す）
   };
 }
 
@@ -3135,7 +3269,11 @@ function applyTransition(post, action, options = {}) {
 function autoScheduleAfterApprove(d, post, out = {}) {
   if (post.status !== "approved" || !d.settings.autoPublishEnabled) return false;
   const at = Date.parse(post.scheduledAt || "");
-  if (!Number.isFinite(at) || at < Date.now() - 60_000) return false;
+  if (!Number.isFinite(at)) return false;
+  if (at < Date.now() - 60_000) {
+    log(d, "info", "承認しましたが、予約日時が過去のため自動の予約はできませんでした。編集で日時を直してください。", { postId: post.id });
+    return false;
+  }
   try {
     applyTransition(post, "schedule", { safetyContext: { settings: d.settings, posts: d.posts } });
     return true;
@@ -4085,7 +4223,7 @@ async function sendReplyNow(replyId, text, { auto = false, verifyFirst = false }
     if (!verifiedNone && (previous.sendUncertainAt || (previous.status === "error" && !previous.sendFailure))) {
       throw Object.assign(new Error("Reply outcome requires review; resend blocked."), { stage: "reconcile", maybePublished: true });
     }
-    await withDb(async (d) => { findOr404(d.replies, replyId, "コメント").sendingAt = nowIso(); });
+    await withDb(async (d) => { findOr404(d.replies, replyId, "コメント").sendingAt = nowIso(); return { persist: true }; });
     result = await publishThreadsPost(settings, { format: "TEXT", text, replyToId: replyId }, { safety: { stage: "reply", auto } });
   } catch (error) {
     failure = error;
@@ -4282,6 +4420,7 @@ const AUTO_REPLY_MAX_PER_TICK = 3;
 async function sendAutoReplies(snapshot) {
   const s = snapshot.settings;
   if (!s.autoReplyEnabled || !s.threadsAccessToken) return { sent: 0 };
+  if (isSalonEdition()) return { sent: 0, salonEdition: true }; // サロン版: 返信は利用者が見て送る(自動送信しない)
   if (museHandsOff(s)) return { sent: 0, museHandsOff: true }; // Muse のときは自動で送らない(Muse が渡した返信は利用者が見て送る。切り替え前の他プロバイダの下書きも、ここでは送らない)
   if (!licenseDecisionOf(snapshot).allowed) return { sent: 0, licenseStopped: true };
   if (s.autoReplyPausedUntil && Date.parse(s.autoReplyPausedUntil) > Date.now()) return { sent: 0, paused: true };
@@ -4324,6 +4463,45 @@ async function sendAutoReplies(snapshot) {
 }
 
 // インサイトの取り込み（手動ボタンと日次自動の共通経路）
+// 閲覧の急落（シャドーバンの疑い）: 公開から24時間以上たった親投稿の最新の閲覧数で、直近5本の中央値が、その前の20本の中央値の2割未満（基準の中央値50以上のときだけ）。
+// 値は暫定（要確認）。確定には別のアカウントから自分の名前・IDを検索し、最上位に出るかを人が見る（セミナーの手順。自動では検索しない）
+const SHADOWBAN_RECENT = 5;
+const SHADOWBAN_BASELINE = 20;
+const SHADOWBAN_RATIO = 0.2;
+const SHADOWBAN_MIN_BASELINE_VIEWS = 50;
+const SHADOWBAN_THROTTLE_MS = 72 * 60 * 60_000;
+function shadowbanSignal(posts, insights, now = Date.now()) {
+  const latest = new Map();
+  for (const i of insights || []) {
+    const v = i?.metrics?.views;
+    if (!i?.postId || typeof v !== "number") continue;
+    const prev = latest.get(i.postId);
+    if (!prev || String(i.at || "") > String(prev.at || "")) latest.set(i.postId, { at: i.at, views: v });
+  }
+  const rows = (posts || [])
+    .filter((p) => !p.replyToId && p.publishedAt && now - Date.parse(p.publishedAt) >= DAY_MS)
+    .map((p) => ({ at: Date.parse(p.publishedAt), views: latest.get(p.id)?.views ?? (typeof p.finalMetrics?.views === "number" ? p.finalMetrics.views : NaN) }))
+    .filter((r) => Number.isFinite(r.views))
+    .sort((a, b) => b.at - a.at);
+  if (rows.length < SHADOWBAN_RECENT + 10) return { suspected: false, reason: "数値のある投稿が足りない", count: rows.length };
+  const median = (xs) => { const a = [...xs].sort((x, y) => x - y); const m = Math.floor(a.length / 2); return a.length % 2 ? a[m] : (a[m - 1] + a[m]) / 2; };
+  const recent = median(rows.slice(0, SHADOWBAN_RECENT).map((r) => r.views));
+  const baseline = median(rows.slice(SHADOWBAN_RECENT, SHADOWBAN_RECENT + SHADOWBAN_BASELINE).map((r) => r.views));
+  const suspected = baseline >= SHADOWBAN_MIN_BASELINE_VIEWS && recent < baseline * SHADOWBAN_RATIO;
+  return { suspected, recent, baseline, count: rows.length };
+}
+function shadowbanThrottleActive(settings, now = Date.now()) {
+  const at = Date.parse(settings?.shadowbanSuspectedAt || "");
+  return settings?.shadowbanAutoThrottle === true && Number.isFinite(at) && now - at < SHADOWBAN_THROTTLE_MS;
+}
+function applyShadowbanCheck(d, now = Date.now()) {
+  const sig = shadowbanSignal(d.posts, d.insights, now);
+  if (!sig.suspected || shadowbanThrottleActive(d.settings, now)) return sig;
+  d.settings.shadowbanSuspectedAt = new Date(now).toISOString();
+  log(d, "error", `直近${SHADOWBAN_RECENT}本の閲覧の中央値（${sig.recent}）が、その前の${SHADOWBAN_BASELINE}本（${sig.baseline}）の2割未満に落ちています。シャドーバンの疑いがあります。別のアカウントから自分の名前・IDを検索し、最上位に出るか確かめてください。${d.settings.shadowbanAutoThrottle === true ? "72時間は1日1本に抑えます。" : ""}`, { recent: sig.recent, baseline: sig.baseline });
+  return sig;
+}
+
 async function collectInsights(snapshot) {
   const targets = snapshot.posts.filter((post) => post.status === "published" && post.threadsId && !post.deletedFromThreadsAt && !post.autoDeleteUncertainAt);
   const results = [];
@@ -4339,6 +4517,7 @@ async function collectInsights(snapshot) {
     d.insights.unshift(...results);
     d.insights = d.insights.slice(0, 2000);
     d.settings.lastInsightsAutoAt = nowIso();
+    applyShadowbanCheck(d);
     for (const f of failures) log(d, "error", "インサイト取得に失敗しました。", f);
     log(d, "info", `インサイトを取得しました（成功${results.length}件 / 失敗${failures.length}件）。`);
   });
@@ -4404,7 +4583,46 @@ async function markPostDeleted(post, reason, insight) {
   return false;
 }
 
-async function deleteLowLikePosts(snapshot) {
+// 削除の条件に当たるか。match="any" はどちらか一方が上限以下で削除、それ以外("both"・未設定)は両方とも上限以下のときだけ削除
+function autoDeleteShouldDelete({ likes, replies, maxLikes, maxReplies, match }) {
+  return match === "any" ? (likes <= maxLikes || replies <= maxReplies) : (likes <= maxLikes && replies <= maxReplies);
+}
+
+// 過去分の整理の期間中か（期限が読めないときは期間外＝過去分は消さない）
+function autoDeleteBacklogActive(s, now = Date.now()) {
+  // 時間をずらす設定と組でだけ動く（ずらさないまま過去分を一括で消すのを防ぐ）
+  if (s.autoDeletePaced !== true) return false;
+  const until = Date.parse(s.autoDeleteBacklogUntil || "");
+  return Number.isFinite(until) && now < until;
+}
+
+// 時間をずらして消すときの、今回消してよい件数。9〜22時(ローカル時刻)の外は0。過去分の整理中は「残り÷残り日数」の切り上げを1日の上限にする(最大は AUTO_DELETE_MAX_PER_DAY)
+function autoDeletePacedDaily({ s, now = Date.now(), remaining, doneIn24h = 0 }) {
+  if (!autoDeleteBacklogActive(s, now)) return AUTO_DELETE_MAX_PER_DAY;
+  const daysLeft = Math.max(1, Math.ceil((Date.parse(s.autoDeleteBacklogUntil) - now) / DAY_MS));
+  return Math.min(AUTO_DELETE_MAX_PER_DAY, Math.ceil((remaining + doneIn24h) / daysLeft)); // 今日消した分を足し戻す（消すほど目標が下がって途中で止まるのを防ぐ）
+}
+function autoDeletePacedRoom({ s, now = Date.now(), doneIn24h, remaining }) {
+  const hour = new Date(now).getHours();
+  if (hour < 9 || hour >= 22) return 0;
+  return Math.max(0, Math.min(1, autoDeletePacedDaily({ s, now, remaining, doneIn24h }) - doneIn24h));
+}
+
+// 次に削除を試すまでの間隔: 今日の22時までの残り時間を、今日まだ消せる件数で割った長さを基準に、0.6〜1.4倍でずらす（5〜90分に収める）。時間帯の外なら翌朝9時まで待つ
+function autoDeletePacedDelayMs({ now = Date.now(), todayLeft, rand = Math.random }) {
+  const d = new Date(now);
+  const hour = d.getHours();
+  if (hour < 9 || hour >= 22) {
+    const next = new Date(now); next.setHours(9, Math.floor(rand() * 30), 0, 0);
+    if (hour >= 22) next.setDate(next.getDate() + 1);
+    return Math.max(60_000, next.getTime() - now);
+  }
+  const end = new Date(now); end.setHours(22, 0, 0, 0);
+  const base = (end.getTime() - now) / Math.max(1, todayLeft);
+  return Math.round(Math.min(90 * 60_000, Math.max(5 * 60_000, base * (0.6 + 0.8 * rand()))));
+}
+
+async function deleteLowLikePosts(snapshot, { now = Date.now() } = {}) { // now は時間帯の判定だけに使う（試験で固定するため）
   const s = snapshot.settings;
   const token = requireToken(s);
   const result = { checked: 0, deleted: 0, skipped: 0, failed: 0, blocked: false };
@@ -4419,15 +4637,23 @@ async function deleteLowLikePosts(snapshot) {
   const hours = Math.max(24, Number(s.autoDeleteAfterHours) || 24); // 24時間未満には設定させない（数字が育つ前に消さない）
   const cutoff = Date.now() - hours * 60 * 60_000;
   const doneIn24h = (s.autoDeleteLog || []).filter((t) => Date.now() - Date.parse(t) < DAY_MS).length;
-  const room = Math.max(0, Math.min(AUTO_DELETE_MAX_PER_RUN, AUTO_DELETE_MAX_PER_DAY - doneIn24h));
-  const candidates = snapshot.posts
+  const backlog = autoDeleteBacklogActive(s, now); // 渡された now で判定する(1日の件数の計算と同じ時計。破壊2周目の弱点7)
+  const match = s.autoDeleteMatch === "any" ? "any" : "both";
+  const eligible = snapshot.posts
     .filter((p) => p.status === "published" && p.threadsId && !p.deletedFromThreadsAt && !p.replyToId
-      && p.publishedAt && Date.parse(p.publishedAt) <= cutoff && Date.parse(p.publishedAt) >= enabledAt
+      && p.publishedAt && Date.parse(p.publishedAt) <= cutoff && (backlog || Date.parse(p.publishedAt) >= enabledAt)
       && (!p.autoDeleteRetryAfter || Date.parse(p.autoDeleteRetryAfter) <= Date.now())
-      && !p.autoDeleteJudgedAt && !(p.autoDeleteFailCount >= AUTO_DELETE_MAX_FAILS_PER_POST) && !((p.autoDeleteTransientFailCount || 0) >= AUTO_DELETE_MAX_TRANSIENT_FAILS_PER_POST)
+      && (!p.autoDeleteJudgedAt || (backlog && Date.parse(p.autoDeleteJudgedAt) < enabledAt)) && !(p.autoDeleteFailCount >= AUTO_DELETE_MAX_FAILS_PER_POST) && !((p.autoDeleteTransientFailCount || 0) >= AUTO_DELETE_MAX_TRANSIENT_FAILS_PER_POST)
       && !p.autoDeleteUncertainAt && !deletedButUnrecorded.has(p.threadsId))
-    .sort((a, b) => ((a.autoDeleteFailCount || 0) + (a.autoDeleteTransientFailCount || 0)) - ((b.autoDeleteFailCount || 0) + (b.autoDeleteTransientFailCount || 0)) || Date.parse(a.publishedAt) - Date.parse(b.publishedAt))
-    .slice(0, room);
+    .sort((a, b) => ((a.autoDeleteFailCount || 0) + (a.autoDeleteTransientFailCount || 0)) - ((b.autoDeleteFailCount || 0) + (b.autoDeleteTransientFailCount || 0)) || Date.parse(a.publishedAt) - Date.parse(b.publishedAt));
+  // 時間をずらす設定では、1回に消すのは1件まで（残す判定は続けて見てよい）。そうでなければ従来どおり
+  result.dailyTarget = autoDeletePacedDaily({ s, now, remaining: eligible.length, doneIn24h });
+  result.doneIn24h = doneIn24h;
+  const deleteRoom = s.autoDeletePaced
+    ? autoDeletePacedRoom({ s, now, doneIn24h, remaining: eligible.length })
+    : Math.max(0, Math.min(AUTO_DELETE_MAX_PER_RUN, AUTO_DELETE_MAX_PER_DAY - doneIn24h));
+  if (deleteRoom <= 0) return result;
+  const candidates = eligible.slice(0, s.autoDeletePaced ? AUTO_DELETE_MAX_PER_RUN : deleteRoom);
   result.checked = candidates.length;
   for (const post of candidates) {
     let insight;
@@ -4453,7 +4679,7 @@ async function deleteLowLikePosts(snapshot) {
       await recordAutoDeleteFailure(post, "コメント数が読めなかったため、この投稿は消しませんでした。", { metrics: JSON.stringify(insight.metrics).slice(0, 200) }, { countAgainstPost: true });
       continue;
     }
-    if (likes > maxLikes || repliesCount > maxReplies) { // 24時間時点の判定で残す（いいねかコメントのどちらか一方でも上限を超えたら残す。削除するのは両方とも上限以下のときだけ。2026-11-09 林さん確定: 上限2＝いいね3・コメント0は残す。2026-11-05 の「どちらか一方でも上限以下なら削除」を置き換え）。以後は判定し直さない（いいねの取り消しやしきい値の変更で、残した投稿を後から消さない）
+    if (!autoDeleteShouldDelete({ likes, replies: repliesCount, maxLikes, maxReplies, match })) { // 24時間時点の判定で残す（match="any" は2026-12-04 林さん指示でどちらか一方が上限以下なら削除。既定の "both" は以下の11-09の形。いいねかコメントのどちらか一方でも上限を超えたら残す。削除するのは両方とも上限以下のときだけ。2026-11-09 林さん確定: 上限2＝いいね3・コメント0は残す。2026-11-05 の「どちらか一方でも上限以下なら削除」を置き換え）。以後は判定し直さない（いいねの取り消しやしきい値の変更で、残した投稿を後から消さない）
       await withDb(async (d) => {
         const p = d.posts.find((x) => x.id === post.id);
         if (p) { p.autoDeleteJudgedAt = nowIso(); p.autoDeleteJudgedLikes = likes; p.autoDeleteJudgedMax = maxLikes; p.autoDeleteJudgedReplies = repliesCount; p.autoDeleteJudgedMaxReplies = maxReplies; }
@@ -4465,7 +4691,8 @@ async function deleteLowLikePosts(snapshot) {
     }
     // 削除の直前に設定を読み直す（OFFにされた・しきい値を変えた・連携し直した場合は、古い判定のまま消さない）
     const fresh = (await readDb()).settings;
-    if (!fresh.autoDeleteLowLikesEnabled || fresh.autoDeleteEnabledAt !== s.autoDeleteEnabledAt || fresh.threadsAccessToken !== token || Number(fresh.autoDeleteMaxLikes) !== maxLikes || Number(fresh.autoDeleteMaxReplies) !== maxReplies) break;
+    if (!fresh.autoDeleteLowLikesEnabled || fresh.autoDeleteEnabledAt !== s.autoDeleteEnabledAt || fresh.threadsAccessToken !== token || Number(fresh.autoDeleteMaxLikes) !== maxLikes || Number(fresh.autoDeleteMaxReplies) !== maxReplies || (fresh.autoDeleteMatch === "any" ? "any" : "both") !== match
+      || (fresh.autoDeleteBacklogUntil || "") !== (s.autoDeleteBacklogUntil || "") || Boolean(fresh.autoDeletePaced) !== Boolean(s.autoDeletePaced) || Number(fresh.autoDeleteAfterHours) !== Number(s.autoDeleteAfterHours)) break;
     let res;
     try {
       res = await threadsFetch(`/${post.threadsId}`, { method: "DELETE", token });
@@ -4478,7 +4705,7 @@ async function deleteLowLikePosts(snapshot) {
         ? "自動削除に失敗しました。削除の権限(threads_delete)が付いていません。設定で「Threadsと連携する」を押し直してください（押し直すまで削除は試しません）。"
         : "自動削除に失敗しました。", { code: error.apiCode, subcode: error.apiSubcode, error: String(error.message).slice(0, 200) },
       { blockToken: noPermission ? token.slice(-12) : "", uncertain: !known || error.status >= 500, countAgainstPost: !noPermission && failureIsAboutPost(error) }); // 5xx・通信エラー・解析失敗は「消えたか不明」
-      if (!noPermission && failureIsAboutPost(error)) continue;
+      if (!noPermission && failureIsAboutPost(error) && !s.autoDeletePaced) continue; // 時間をずらす設定では1回に削除の要求を1回だけ出す
       break;
     }
     if (!(res?.success === true || res?.deleted_id)) {
@@ -4487,13 +4714,76 @@ async function deleteLowLikePosts(snapshot) {
       break;
     }
     result.deleted += 1;
-    const reason = `公開から${hours}時間たっても、いいねが${maxLikes}以下（${likes}）かつコメントが${maxReplies}以下（${repliesCount}）だったため自動削除`;
+    const reason = `公開から${hours}時間たっても、いいねが${maxLikes}以下（${likes}）${match === "any" ? "または" : "かつ"}コメントが${maxReplies}以下（${repliesCount}）だったため自動削除`;
     if (!(await markPostDeleted(post, reason, insight))) {
       deletedButUnrecorded.set(post.threadsId, { post, reason, insight });
       break; // 記録できない状態で削除を進めない
     }
+    if (s.autoDeletePaced && result.deleted >= deleteRoom) break; // 時間をずらす設定では1回1件で止める
   }
   return result;
+}
+
+// プロフィールの閲覧数・クリック数を1日1回(前回の成功から20時間以上)だけ取得して db.profileInsights に足す（90日分）。Threads集客セミナー 12-03 スライド19の指標②
+// 公式(https://developers.facebook.com/docs/threads/insights)のユーザー単位 threads_insights の応答形（2026-12-06 確認）:
+//   views  = 時系列 { name:"views", period:"day", values:[{ value, end_time }] }（total_value 形 { total_value:{ value } } も返りうる）
+//   clicks = link_total_values: [{ value, link_url }]（リンクごとの合計。全リンクの合計を取る）
+//   since/until は任意で、省略すると昨日〜今日の2日間。Unix秒か日付(YYYY-MM-DD)。→ 前日(JST)の1日分を明示して取る
+// 失敗は記録して例外にしない。連続して失敗したら再試行の間隔を 1時間→3→6→12→24時間 へ延ばし、error ログは連続失敗の初回と24時間ごとだけ残す。
+const PROFILE_INSIGHTS_EVERY_MS = 20 * 60 * 60 * 1000;
+const PROFILE_INSIGHTS_KEEP = 90;
+function profileRetryMs(failures) { return [1, 3, 6, 12, 24][Math.min(Math.max(failures, 1), 5) - 1] * 3_600_000; }
+function readProfileMetric(data, name) {
+  const item = (data?.data || []).find((x) => x?.name === name);
+  if (!item) return null;
+  if (item.total_value && item.total_value.value !== undefined && item.total_value.value !== null) return Number(item.total_value.value);
+  if (Array.isArray(item.link_total_values)) return item.link_total_values.reduce((sum, x) => sum + (Number(x?.value) || 0), 0);
+  if (Array.isArray(item.values)) return item.values.reduce((sum, x) => sum + (Number(x?.value) || 0), 0);
+  return null;
+}
+async function profileInsightsTick(now = Date.now()) {
+  try {
+    const s = (await readDb()).settings;
+    if (!s.threadsAccessToken) return { status: "skipped", reason: "no_token" };
+    const failures = Math.max(0, Number(s.profileInsightsFailures) || 0);
+    const lastOk = Date.parse(s.lastProfileInsightsAt || "") || 0;
+    const lastTry = Date.parse(s.lastProfileInsightsAttemptAt || "") || 0;
+    const retryMs = failures ? profileRetryMs(failures) : 60 * 60 * 1000;
+    if (now - lastOk < PROFILE_INSIGHTS_EVERY_MS || now - lastTry < retryMs) return { status: "skipped", reason: "not_due" };
+    const today = jstYmd(now);
+    const yesterday = ymdAddDays(today, -1);
+    // 前日の分を記録済みなら取らない(20時間おきの取得で同じ日付が二重に入るのを防ぐ。破壊2周目の弱点1)
+    if ((await readDb()).profileInsights?.at(-1)?.date === yesterday) return { status: "skipped", reason: "already_recorded" };
+    const attemptAt = new Date(now).toISOString();
+    await withDb(async (d) => { d.settings.lastProfileInsightsAttemptAt = attemptAt; });
+    // since/until は日本時間の前日0時〜当日0時の Unix 秒で渡す(日付文字列の解釈の差・時差を避ける)
+    const since = Math.floor(Date.parse(`${yesterday}T00:00:00+09:00`) / 1000);
+    const until = Math.floor(Date.parse(`${today}T00:00:00+09:00`) / 1000);
+    try {
+      const data = await threadsFetch("/me/threads_insights", { params: { metric: "views,clicks", since, until }, token: requireToken(s) });
+      const views = readProfileMetric(data, "views");
+      const clicks = readProfileMetric(data, "clicks");
+      await withDb(async (d) => {
+        d.profileInsights = [...(d.profileInsights || []), { date: yesterday, profileViews: views, clicks }].slice(-PROFILE_INSIGHTS_KEEP);
+        d.settings.lastProfileInsightsAt = attemptAt;
+        d.settings.profileInsightsFailures = 0;
+      });
+      return { status: "fetched" };
+    } catch (error) {
+      await withDb(async (d) => {
+        const n = (Number(d.settings.profileInsightsFailures) || 0) + 1;
+        d.settings.profileInsightsFailures = n;
+        const lastLog = Date.parse(d.settings.profileInsightsFailLoggedAt || "") || 0;
+        if (n === 1 || now - lastLog >= 24 * 3_600_000) {
+          d.settings.profileInsightsFailLoggedAt = attemptAt;
+          log(d, "error", "プロフィールの閲覧数・クリック数の取得に失敗しました。間隔をあけて再試行します（連続失敗中は24時間ごとにだけ記録します）。", { error: String(error.message || error).slice(0, 200), failures: n });
+        }
+      });
+      return { status: "failed" };
+    }
+  } catch (error) {
+    return { status: "failed", reason: String(error.message || error).slice(0, 200) };
+  }
 }
 
 // 自動処理の1周: 取得（N分ごと）→ 下書き（未対応があれば・失敗後は5分空ける）→ 送信（ONのとき）→ インサイト（1日1回）
@@ -4539,11 +4829,22 @@ async function autoReplyTick() {
     await collectInsights(current);
     current = await readDb();
   }
+  if (licenseDecisionOf(current).allowed) { await profileInsightsTick(); current = await readDb(); }
   const lastDeleteCheck = Date.parse(s.lastAutoDeleteCheckAt || "") || 0;
-  if (s.autoDeleteLowLikesEnabled && licenseDecisionOf(current).allowed && Date.now() - lastDeleteCheck >= AUTO_DELETE_CHECK_EVERY_MS) {
-    await withDb(async (d) => { d.settings.lastAutoDeleteCheckAt = nowIso(); });
+  const deleteDue = s.autoDeletePaced
+    ? Date.now() >= (Date.parse(s.autoDeleteNextAt || "") || 0)
+    : Date.now() - lastDeleteCheck >= AUTO_DELETE_CHECK_EVERY_MS;
+  if (s.autoDeleteLowLikesEnabled && licenseDecisionOf(current).allowed && deleteDue) {
+    await withDb(async (d) => {
+      d.settings.lastAutoDeleteCheckAt = nowIso();
+      if (d.settings.autoDeletePaced) d.settings.autoDeleteNextAt = new Date(Date.now() + 30 * 60_000).toISOString(); // 処理が例外で終わっても30分は空ける（下で上書き）
+    });
     try {
-      await deleteLowLikePosts(current);
+      const r = await deleteLowLikePosts(current);
+      if (s.autoDeletePaced) { // 次の削除まで、今日の残り時間と今日の残り件数(1日の目標−直近24時間の削除数)から間隔を決めてずらす
+        const todayLeft = Math.max(1, (r.dailyTarget ?? AUTO_DELETE_MAX_PER_DAY) - (r.doneIn24h ?? 0) - r.deleted);
+        await withDb(async (d) => { d.settings.autoDeleteNextAt = new Date(Date.now() + autoDeletePacedDelayMs({ todayLeft })).toISOString(); });
+      }
     } catch (error) {
       await withDb(async (d) => { log(d, "error", "反応のない投稿の自動削除の処理で例外が出ました。", { error: String(error.message).slice(0, 200) }); });
     }
@@ -4570,6 +4871,7 @@ async function rebuzzTopUp() {
   const st = snapshot.settings;
   const perDay = Math.floor(Number(st.rebuzzPerDay)) || 0;
   if (!st.rebuzzEnabled || perDay < 1) return;
+  if (isSalonEdition()) return; // サロン版: 承認を通さず予約済みの投稿を作らない
   const fmt = new Intl.DateTimeFormat("sv-SE", { timeZone: "Asia/Tokyo" });
   const today = fmt.format(new Date());
   const toHour = Number.isFinite(Number(st.scheduleToHour)) ? Number(st.scheduleToHour) : 21;
@@ -4624,11 +4926,24 @@ async function rebuzzTopUp() {
 
 // 自分の投稿の自動リポスト: Threads の /{id}/repost を、閲覧数の多い自分の投稿に対して1日 repostPerDay 回まで、時間帯の中で間隔をあけて呼ぶ。
 // 失敗してもほかの処理は止めず、ログに原文を残して数時間あける。同じ投稿は repostCooldownDays 日あける。
+// 自動リポストが 400(その投稿を理由に断られた)になった投稿を、候補から外す時間。24時間は暫定の数値(COO決定 D-20261128-011)
+const REPOST_SKIP_AFTER_400_MS = 24 * 3_600_000;
+// 成功をはさまず別々の投稿がこの回数続けて code 100 で断られたら、投稿ではなく接続・権限の側の可能性として知らせる。3回は暫定の数値
+const REPOST_ACCOUNT_SUSPECT_STREAK = 3;
+function repostSuspects(db) { return Array.isArray(db.settings.repostAboutPostIds) ? db.settings.repostAboutPostIds : []; }
+// 連携をやり直した・解除したときは、前の接続での失敗を持ち越さない
+function resetRepostSkips(db) {
+  for (const p of db.posts) { delete p.repostSkipUntil; delete p.repostRestoredAt; }
+  db.settings.repostAboutPostIds = [];
+  db.settings.repostIdleNotedUntil = "";
+  db.settings.nextRepostAt = "";
+}
 async function autoRepostTick() {
   const snapshot = await readDb();
   const st = snapshot.settings;
   const perDay = Math.floor(Number(st.repostPerDay)) || 0;
   if (!st.repostEnabled || perDay < 1) return;
+  if (isSalonEdition()) return; // サロン版: 承認を通さずに外へ出さない
   if (Date.parse(st.nextRepostAt || "") > Date.now()) return;
   const fmt = new Intl.DateTimeFormat("sv-SE", { timeZone: "Asia/Tokyo" });
   const today = fmt.format(new Date());
@@ -4643,12 +4958,26 @@ async function autoRepostTick() {
   const cooldownMs = Math.max(1, Number(st.repostCooldownDays) || 14) * 86_400_000;
   const minViews = Math.max(0, Number(st.repostMinViews) || 0);
   const metrics = latestMetricsByPost(snapshot);
-  const target = snapshot.posts
+  const eligible = snapshot.posts
     .filter((p) => p.status === "published" && p.threadsId && !p.replyToId && !p.campaignId && !p.deletedFromThreadsAt && metrics.has(p.id))
     .filter((p) => (metrics.get(p.id).views || 0) >= minViews)
-    .filter((p) => Date.now() - (Date.parse(p.publishedAt) || 0) >= 3 * 86_400_000 && Date.now() - (Date.parse(p.lastRepostAt || "") || 0) >= cooldownMs)
+    .filter((p) => Date.now() - (Date.parse(p.publishedAt) || 0) >= 3 * 86_400_000 && Date.now() - (Date.parse(p.lastRepostAt || "") || 0) >= cooldownMs);
+  const target = eligible
+    .filter((p) => !(Date.parse(p.repostSkipUntil || "") > Date.now()))
     .sort((a, b) => (metrics.get(b.id).views || 0) - (metrics.get(a.id).views || 0))[0];
-  if (!target) return;
+  if (!target) {
+    // 候補はあるのに全部が一時的に外れているときは、黙って止まらない。再開の時刻まで1回だけ記録する
+    if (eligible.length && !(Date.parse(st.repostIdleNotedUntil || "") > Date.now())) {
+      const resumeAt = Math.min(...eligible.map((p) => Date.parse(p.repostSkipUntil)));
+      await withDb(async (db) => {
+        db.settings.repostIdleNotedUntil = new Date(resumeAt).toISOString();
+        const when = new Intl.DateTimeFormat("ja-JP", { timeZone: "Asia/Tokyo", month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).format(resumeAt);
+        const hint = repostSuspects(db).length ? "同じことが続くときは、Threads との接続と権限を画面で確認してください。" : "";
+        log(db, "warn", `自動リポストを休んでいます。候補の投稿がすべて一時的に外れています（早くて ${when} に再開します）。${hint}`, { skipped: eligible.length });
+      });
+    }
+    return;
+  }
   const remaining = perDay - doneToday;
   const gap = Math.max(10 * 60_000, (windowEnd - Date.now()) / remaining);
   // アカバン防止ガード（リポスト）。若さの本数・間隔に引っかかったら今回は送らず、待つ時刻を決めて1回だけログに出す
@@ -4671,11 +5000,32 @@ async function autoRepostTick() {
     const post = db.posts.find((p) => p.id === target.id);
     if (failure) {
       db.settings.nextRepostAt = new Date(Date.now() + 3 * 3_600_000).toISOString();
-      if (post) post.repostFailCount = (post.repostFailCount || 0) + 1;
-      log(db, "error", "自動リポストに失敗しました。3時間後にもう一度試します。", { postId: target.id, error: String(failure?.message || failure).slice(0, 300), detail: String(failure?.detail || "").slice(0, 300) });
+      // 外すのは「要求の中身を断られた」(400 の code 100。対象が無い場合も含む)だけ。ほかの 400(一時ブロック・権限不足・
+      // セッション切れ・原因不明)と通信の失敗・5xx は、投稿のせいと言えないので外さない
+      const aboutPost = failure instanceof ExternalApiError && failure.status === 400 && failure.apiCode === 100;
+      if (post) {
+        post.repostFailCount = (post.repostFailCount || 0) + 1;
+        if (aboutPost) post.repostSkipUntil = new Date(Date.now() + REPOST_SKIP_AFTER_400_MS).toISOString();
+      }
+      log(db, "error", aboutPost ? "自動リポストに失敗しました。この投稿は24時間、候補から外します。3時間後にもう一度試します。" : "自動リポストに失敗しました。3時間後にもう一度試します。",{ postId: target.id, error: String(failure?.message || failure).slice(0, 300), detail: String(failure?.detail || "").slice(0, 300), apiCode: failure?.apiCode || 0, apiSubcode: failure?.apiSubcode || 0 });
+      // 別々の投稿だけを数える。一度戻してまた断られた投稿は、投稿の側が原因とみて数えない
+      const suspects = repostSuspects(db);
+      if (aboutPost && post && !post.repostRestoredAt && !suspects.includes(post.id)) {
+        db.settings.repostAboutPostIds = [...suspects, post.id];
+        if (db.settings.repostAboutPostIds.length === REPOST_ACCOUNT_SUSPECT_STREAK) {
+          log(db, "error", `自動リポストが、別々の投稿で${REPOST_ACCOUNT_SUSPECT_STREAK}回続けて断られました。投稿ではなく、Threads との接続や権限の側に原因があるかもしれません。画面で接続の状態を確認してください。`, { apiCode: failure.apiCode });
+        }
+      }
       return;
     }
-    if (post) { post.lastRepostAt = nowIso(); post.repostCount = (post.repostCount || 0) + 1; }
+    // 接続側を疑う状態から成功したら、数えた投稿を1回だけ候補に戻す
+    const suspects = repostSuspects(db);
+    if (suspects.length >= REPOST_ACCOUNT_SUSPECT_STREAK) {
+      for (const p of db.posts) if (suspects.includes(p.id) && p.repostSkipUntil) { delete p.repostSkipUntil; p.repostRestoredAt = nowIso(); }
+    }
+    db.settings.repostAboutPostIds = [];
+    db.settings.repostIdleNotedUntil = "";
+    if (post) { delete post.repostRestoredAt; post.lastRepostAt = nowIso(); post.repostCount = (post.repostCount || 0) + 1; }
     db.settings.nextRepostAt = new Date(Date.now() + gap * (0.5 + Math.random())).toISOString();
     log(db, "info", "自分の投稿を自動でリポストしました。", { postId: target.id, views: metrics.get(target.id).views || 0 });
   });
@@ -4801,6 +5151,111 @@ async function licenseTick() {
 }
 
 // 戻り値: 実行したか(ran)と、この1回で公開できた/失敗した予約投稿の件数だけ。POST /api/tick（利用者のAIの見張り役）がそのまま返すので、トークン・本文・エラー文は入れない
+// ツリー: 公開から TREE_DELAY_MS たった親投稿に treeText を自分の返信で出す。1投稿につき送るのは最大2回（確実に届かなかったときだけ10分後に1回やり直す）。
+// 届いたか分からない失敗（通信切れ・5xx）はやり直さない（同じ続きが2つ付くのを防ぐ）。公開から TREE_MAX_AGE_MS を過ぎたもの・削除した投稿には出さない
+const TREE_DELAY_MS = 2 * 60_000;
+const TREE_MAX_AGE_MS = 6 * 60 * 60_000;
+function treeDue(p, now = Date.now()) {
+  const age = now - (Date.parse(p.publishedAt || "") || 0);
+  return p.status === "published" && Boolean(p.threadsId) && !p.replyToId && !p.deletedFromThreadsAt && Boolean(String(p.treeText || "").trim())
+    && !p.treeThreadsId && !p.treeUncertainAt && !p.treeSendingAt && (p.treeAttempts || 0) < 2 && (!p.treeRetryAfter || Date.parse(p.treeRetryAfter) <= now)
+    && age >= TREE_DELAY_MS && age <= TREE_MAX_AGE_MS;
+}
+async function postTreesDue() {
+  // 送信中に本体が落ちて印だけ残ったもの（10分以上前・今は送っていない）は「届いたか不明」に移し、確かめるよう記録に残す
+  await withDb(async (db) => {
+    const stale = db.posts.filter((p) => p.treeSendingAt && !p.treeThreadsId && !inFlight.has(`${p.id}:tree`) && Date.now() - (Date.parse(p.treeSendingAt) || 0) > 10 * 60_000);
+    if (!stale.length) return { save: false };
+    for (const p of stale) {
+      p.treeUncertainAt = p.treeSendingAt;
+      delete p.treeSendingAt;
+      log(db, "error", "ツリー（続き）の送信中に本体が止まったため、届いたか分かりません。やり直しません。Threadsでコメント欄に出ているか確かめてください。", { postId: p.id });
+    }
+  });
+  const snap = await readDb();
+  for (const due of snap.posts.filter((p) => treeDue(p))) {
+    const key = `${due.id}:tree`;
+    const claimed = await withDb(async (db) => {
+      const p = db.posts.find((x) => x.id === due.id);
+      if (!p || !treeDue(p) || inFlight.has(key) || !db.settings.autoPublishEnabled) return { save: false, value: null };
+      inFlight.add(key);
+      p.treeAttempts = (p.treeAttempts || 0) + 1; // 送る前に数える（落ちても数が残る）
+      p.treeSendingAt = nowIso(); // 送信中の印。結果を記録するまで残る＝途中で落ちたら再開後も送らない（二重送信を防ぐ）
+      return { persist: true, releaseOnFail: key, value: { tree: { id: `${p.id}_tree`, format: "TEXT", text: p.treeText, replyToId: p.threadsId }, settings: db.settings } };
+    });
+    if (!claimed) continue;
+    let result;
+    let failure;
+    try {
+      result = await publishThreadsPost(claimed.settings, claimed.tree, { safety: { auto: true } });
+    } catch (error) {
+      failure = error;
+    }
+    await withDb(async (db) => {
+      const p = db.posts.find((x) => x.id === due.id);
+      if (!p) return { save: false };
+      delete p.treeSendingAt;
+      if (result) {
+        p.treeThreadsId = result.id;
+        p.treePostedAt = nowIso();
+        delete p.treeError; delete p.treeRetryAfter;
+        log(db, "info", "投稿のツリー（続き）をコメント欄に出しました。", { postId: p.id, threadsId: result.id });
+        return;
+      }
+      const msg = String(safeSendError(failure).message || failure?.message || "").slice(0, 300);
+      p.treeError = msg;
+      if (failure?.maybePublished) {
+        p.treeUncertainAt = nowIso();
+        log(db, "error", "ツリー（続き）の送信結果が分からないため、やり直しません。Threadsでコメント欄に出ているか確かめてください。", { postId: p.id, error: msg });
+      } else if (failure?.safetyBlocked) {
+        p.treeAttempts = 2;
+        log(db, "error", "ツリー（続き）を安全確認で止めました。親投稿はそのままです。", { postId: p.id, error: msg });
+      } else {
+        p.treeRetryAfter = new Date(Date.now() + 10 * 60_000).toISOString();
+        log(db, "error", (p.treeAttempts || 0) < 2 ? "ツリー（続き）を出せませんでした。10分後に1回だけやり直します。" : "ツリー（続き）を2回とも出せませんでした。親投稿はそのままです。", { postId: p.id, error: msg });
+      }
+    }).finally(() => inFlight.delete(key));
+  }
+}
+
+// 後からCTA: 公開から7日以内の親投稿で、最新の閲覧が lateCtaMinViews 以上かつコメントが1件以上のものに、lateCtaText を自分の返信で1回だけ付ける。
+// 1日1件まで（売り込みが続かないように）。届いたか分からない失敗はやり直さない。文面が空なら何もしない
+function lateCtaCandidates(db, now = Date.now()) {
+  const s = db.settings || {};
+  if (!String(s.lateCtaText || "").trim()) return [];
+  if ((db.posts || []).some((p) => Date.parse(p.lateCtaAt || "") > now - DAY_MS)) return [];
+  const min = Math.max(1, Number(s.lateCtaMinViews) || 2000);
+  const latest = new Map();
+  for (const i of db.insights || []) if (i?.postId && (!latest.has(i.postId) || String(i.at) > String(latest.get(i.postId).at))) latest.set(i.postId, i);
+  return (db.posts || []).filter((p) => p.status === "published" && p.threadsId && !p.replyToId && !p.deletedFromThreadsAt && !p.lateCtaAt
+    && now - Date.parse(p.publishedAt || "") <= 7 * DAY_MS && (latest.get(p.id)?.metrics?.views || 0) >= min && (latest.get(p.id)?.metrics?.replies || 0) >= 1)
+    .sort((a, b) => (latest.get(b.id).metrics.views || 0) - (latest.get(a.id).metrics.views || 0)).slice(0, 1);
+}
+async function postLateCtaDue() {
+  if (isSalonEdition()) return; // サロン版: 承認を通さずに外へ出る自動の返信は動かさない
+  const snap = await readDb();
+  const [due] = lateCtaCandidates(snap);
+  if (!due) return;
+  const key = `${due.id}:cta`;
+  const claimed = await withDb(async (db) => {
+    const p = db.posts.find((x) => x.id === due.id);
+    if (!p || p.lateCtaAt || inFlight.has(key) || !lateCtaCandidates(db).some((x) => x.id === p.id)) return { save: false, value: null };
+    inFlight.add(key);
+    p.lateCtaAt = nowIso(); // 送る前に印を付ける（落ちても二重に付けない）
+    return { persist: true, releaseOnFail: key, value: { reply: { id: `${p.id}_cta`, format: "TEXT", text: String(db.settings.lateCtaText).trim(), replyToId: p.threadsId }, settings: db.settings } };
+  });
+  if (!claimed) return;
+  let result; let failure;
+  try { result = await publishThreadsPost(claimed.settings, claimed.reply, { safety: { auto: true } }); } catch (error) { failure = error; }
+  await withDb(async (db) => {
+    const p = db.posts.find((x) => x.id === due.id);
+    if (!p) return { save: false };
+    if (result) { p.lateCtaThreadsId = result.id; log(db, "info", "伸びた投稿のコメント欄にCTAを付けました。", { postId: p.id }); return; }
+    p.lateCtaError = String(safeSendError(failure).message || failure?.message || "").slice(0, 300);
+    log(db, "error", "伸びた投稿へのCTAを付けられませんでした。この投稿にはやり直しません。", { postId: p.id, error: p.lateCtaError });
+  }).finally(() => inFlight.delete(key));
+}
+
 async function schedulerTick() {
   if (schedulerRunning) return { ran: false, reason: "実行中" };
   schedulerRunning = true;
@@ -4920,7 +5375,13 @@ async function schedulerTick() {
                   return { value: null };
                 }
               }
-              noteSafetyBlock(db, post, safety, "予約投稿", { postId: post.id });
+              // 2026-12-06 破壊3周目 致命傷1: 本数・間隔だけの保留は自動でもう一度確かめる。「理由を確認して出す」を勧めると上限を超えて出るので勧めない
+              {
+                const key = safety.reasons.filter((r) => r.level === "blocked").map((r) => r.rule).sort().join(",");
+                const already = post.safety?.notifiedKey === key && post.safety?.level === "blocked";
+                post.safety = { ...safety, notifiedKey: key };
+                if (!already) log(db, "warn", `予約投稿を1日の本数・間隔の目安で保留しました（${key}）。${new Date(until).toLocaleString("ja-JP", { timeZone: "Asia/Tokyo" })} に自動でもう一度確かめて出します。操作は要りません。`, { postId: post.id, rules: key, retryAt: until });
+              }
               post.retryAfter = until;
               post.error = `安全確認で送信を保留しています（${new Date(post.retryAfter).toLocaleString("ja-JP", { timeZone: "Asia/Tokyo" })} にもう一度確認します）: ${safety.reasons.filter((r) => r.level === "blocked").map((r) => r.message).join(" / ")}`;
             } else {
@@ -4934,7 +5395,7 @@ async function schedulerTick() {
           inFlight.add(post.id);
           delete post.manualPublish; // 予約の自動送信は手動ではない（手動で失敗した後の再送でも遅延の記録を残す）
           post.publishing = { startedAt: nowIso(), prevStatus: post.status, containerId: "" }; // 送信中の印を先に保存（落ちても復旧できる）
-          return { value: { post: structuredClone(post), settings: db.settings } };
+          return { persist: true, releaseOnFail: post.id, value: { post: structuredClone(post), settings: db.settings } };
         });
         if (!claimed) continue;
         let result;
@@ -4994,6 +5455,8 @@ async function schedulerTick() {
         else if (outcome === "failed") tickResult.failed += 1;
       }
     }
+    if (snapshot.settings.autoPublishEnabled && snapshot.settings.threadsAccessToken && !tokenExpired && licenseAllowed) await postTreesDue().catch((error) => appendErrorLog(error));
+    if (snapshot.settings.autoPublishEnabled && snapshot.settings.threadsAccessToken && !tokenExpired && licenseAllowed) await postLateCtaDue().catch((error) => appendErrorLog(error));
     const expiresAt = Date.parse(snapshot.settings.threadsTokenExpiresAt || "");
     const lastTry = Date.parse(snapshot.settings.threadsTokenLastRefreshAttemptAt || "") || 0;
     if (snapshot.settings.threadsAccessToken && expiresAt && expiresAt - Date.now() < TOKEN_REFRESH_BEFORE_MS && Date.now() - lastTry > 24 * 60 * 60 * 1000) {
@@ -5261,6 +5724,22 @@ function sanitizeSettings(current, rawInput) {
       next[key] = raw;
       continue;
     }
+    if (key === "lateCtaMinViews") { const n = Number(String(value ?? "").trim()); if (!Number.isInteger(n) || n < 100 || n > 10000000) throw new HttpError(400, "後からCTAを付ける閲覧数は100以上の整数で入力してください。"); next[key] = n; continue; }
+    if (key === "lateCtaText" && [...String(value ?? "").trim()].length > THREADS_TEXT_LIMIT) throw new HttpError(400, `後から付けるCTAの文面は${THREADS_TEXT_LIMIT}文字以内にしてください。`);
+    if (key === "autoDeleteNextAt") continue; // 次の削除の時刻は本体の定期処理だけが書く
+    if (key === "shadowbanSuspectedAt") { if (value === "") next[key] = ""; continue; } // 疑いの印は本体だけが付ける。人が空にして解除するのはよい
+    if (key === "autoDeleteMatch") {
+      if (value !== "both" && value !== "any") throw new HttpError(400, "自動削除の条件は both（両方とも上限以下）か any（どちらか一方が上限以下）で指定してください。");
+      next[key] = value;
+      continue;
+    }
+    if (key === "autoDeleteBacklogUntil") {
+      const raw = String(value ?? "").trim();
+      if (raw && !Number.isFinite(Date.parse(raw))) throw new HttpError(400, "過去分の整理の期限は日時（例: 2026-12-08T09:00:00+09:00）か空欄で指定してください。");
+      if (raw && Date.parse(raw) - Date.now() > 14 * DAY_MS) throw new HttpError(400, "過去分の整理の期限は14日以内にしてください。");
+      next[key] = raw ? new Date(Date.parse(raw)).toISOString() : "";
+      continue;
+    }
     if ((key === "autoDeleteMaxLikes" || key === "autoDeleteMaxReplies") && !/^\d{1,4}$/.test(String(value ?? "").trim())) throw new HttpError(400, "自動削除のいいね数・コメント数のしきい値は 0〜1000 の整数で入力してください。");
     if (key === "autoFetchRepliesMinutes" || key === "autoReplyIntervalSec" || key === "autoReplyDailyCap" || key === "autoDeleteMaxLikes" || key === "autoDeleteMaxReplies" || key === "autoReplyJaFromHour" || key === "autoReplyJaToHour" || key === "postsPerDay" || key === "rebuzzPerDay" || key === "repostPerDay" || key === "repostMinViews" || key === "repostCooldownDays" || key === "rebuzzMinViews" || key === "rebuzzCooldownDays" || key === "scheduleFromHour" || key === "scheduleToHour" || key === "monitoringRetentionDays") {
       const bounds = { postsPerDay: [0, 100, "1日の投稿数"], rebuzzPerDay: [0, 50, "バズ再投稿の1日の本数"], repostPerDay: [0, 50, "自動リポストの1日の回数"], repostMinViews: [0, 1000000, "自動リポストの閲覧数のしきい値"], repostCooldownDays: [1, 365, "自動リポストの間隔（日）"], rebuzzMinViews: [0, 1000000, "バズ再投稿の閲覧数のしきい値"], rebuzzCooldownDays: [1, 365, "バズ再投稿の間隔（日）"], scheduleFromHour: [0, 23, "投稿の開始時"], scheduleToHour: [1, 24, "投稿の終了時"], autoReplyJaFromHour: [0, 23, "日本語返信の開始時"], autoReplyJaToHour: [1, 24, "日本語返信の終了時"], autoFetchRepliesMinutes: [1, 60, "コメント取得の間隔（分）"], autoReplyIntervalSec: [5, 600, "自動返信の間隔（秒）"], autoReplyDailyCap: [1, THREADS_REPLY_DAILY_LIMIT, "自動返信の1日上限"], autoDeleteMaxLikes: [0, 1000, "自動削除のいいね数のしきい値"], autoDeleteMaxReplies: [0, 1000, "自動削除のコメント数のしきい値"], monitoringRetentionDays: [1, 90, "監視状態の保持日数"] }[key];
@@ -5338,7 +5817,7 @@ let stateCache = { stamp: "", db: null, posts: null, stats: null };
 async function readDbForState() {
   const st = await stat(DB_PATH).catch(() => null);
   const stamp = st ? `${st.mtimeMs}:${st.size}:${Math.floor(Date.now() / 60_000)}` : "";
-  if (stamp && stateCache.stamp === stamp && stateCache.db) return stateCache;
+  if (!unsavedDb && stamp && stateCache.stamp === stamp && stateCache.db) return stateCache; // 未保存の間はファイルが変わらないので写しを使い回さない
   const db = await readDb(); // stat は読む前に取るので、間に書き込みが入っても次回は stamp が変わって読み直す
   const posts = db.posts.map((p) => (p.status === "published" || p.replyToId ? p : { ...p, styleWarnings: styleWarnings(p.text) }));
   stateCache = { stamp, db, posts, stats: buildStats(db) };
@@ -5363,6 +5842,7 @@ function statePayload(db, derived = {}) {
     posts: derived.posts || db.posts.map((p) => (p.status === "published" || p.replyToId ? p : { ...p, styleWarnings: styleWarnings(p.text) })),
     replies: db.replies,
     insights: db.insights,
+    profileInsights: db.profileInsights || [],
     research: db.research,
     references: db.references,
     referenceAnalysis: db.referenceAnalysis,
@@ -5439,22 +5919,50 @@ function route(method, pattern, handler) {
   routes.push({ method, pattern, handler });
 }
 
-route("GET", "/api/state", async () => readDbForState().then((entry) => ({ status: 200, body: { ...statePayload(entry.db, entry), lastTick: lastExternalTick, museSupply: museSupplyStatus(entry.db), museKitPath: museKitPath(), schedulerLock: schedulerLockHeld ? "held" : (schedulerLockLost ? "lost" : "starting") } })));
+route("GET", "/api/state", async () => readDbForState().then((entry) => ({ status: 200, body: { ...statePayload(entry.db, entry), lastTick: lastExternalTick, dbUnsaved: unsavedInfo ? { since: unsavedInfo.since, lastFailedAt: unsavedInfo.lastFailedAt, failures: unsavedInfo.failures, error: unsavedInfo.error, sendBlockedAt: unsavedInfo.sendBlockedAt || "" } : null, museSupply: museSupplyStatus(entry.db), museKitPath: museKitPath(), schedulerLock: schedulerLockHeld ? "held" : (schedulerLockLost ? "lost" : "starting") } })));
 
 route("GET", "/api/monitoring/status", async () => {
   const db = await readDb();
   return { status: 200, body: { monitoring: monitoringStatusPayload(db) } };
 });
 
-route("POST", "/api/settings", async ({ body }) => {
+// 文字コードを指定しない送り方(PowerShell 5.1 の Invoke-RestMethod 等)は、日本語を "?" に置き換えて届ける。
+// 元の文は戻せないので、"?" が5個以上続く「新しい値」は保存せずに断る。保存済みと同じ値は通す(すでに化けた欄があっても、ほかの設定は保存できる)。
+// 取りこぼす型: 日本語が4文字以内の並びしか無い文、全角の「？」への置き換え、U+FFFD への化け。
+const MOJIBAKE_RE = /\?{5,}/;
+function collectStrings(value, out) {
+  // 改行を除いて比べる。1行の入力欄は保存値の改行を落として送り返すので、改行の違いで「新しい値」にしない
+  if (typeof value === "string") out.push(value.replace(/[\r\n]/g, "").trim());
+  else if (value && typeof value === "object") for (const v of Object.values(value)) collectStrings(v, out);
+  return out;
+}
+function assertNoMojibake(current, input) {
+  for (const [key, value] of Object.entries(input)) {
+    if (!SETTINGS_KEYS.includes(key) || /key|token|secret|code|url|uri/i.test(key)) continue;
+    const saved = new Set(collectStrings(current[key], []));
+    if (collectStrings(value, []).some((s) => MOJIBAKE_RE.test(s) && !saved.has(s))) {
+      throw new HttpError(400, `「${key}」に "?" が5個以上続く箇所があります。文字化けした文を保存しないように止めました。何も保存していません。画面で直すときは、その欄の "?" の並びをすべて消して書き直してください。命令で送るときは、文字コード UTF-8 を指定してください(Content-Type に charset=utf-8)。`);
+    }
+  }
+}
+
+route("POST", "/api/settings", async ({ body, headers }) => {
   const settings = await withDb(async (db) => {
     const before = db.settings;
     const input = { ...body };
+    // サロン版: 予約の自動送信のON/OFFを変えられるのは画面だけ(AI が変えると、利用者の「承認」の意味が変わるため)。値が変わらない送信は通す
+    if (isSalonEdition() && !fromScreen(headers) && "autoPublishEnabled" in input && Boolean(input.autoPublishEnabled) !== Boolean(before.autoPublishEnabled)) throw new HttpError(403, SALON_SCREEN_ONLY);
+    assertNoMojibake(before, input);
     for (const key of ["autoDeleteEnabledAt", "autoDeleteBlockedToken", "autoDeleteLog", "autoDeleteAfterHours"]) delete input[key]; // 画面から書き換えさせない（サーバーが管理する値）
     if ("autoDeleteLowLikesEnabled" in input && typeof input.autoDeleteLowLikesEnabled !== "boolean") throw new HttpError(400, "自動削除のON/OFFは true か false で指定してください。");
     db.settings = sanitizeSettings(db.settings, input);
     applyLicenseSettingsChange(db, before);
-    if (db.settings.autoDeleteLowLikesEnabled && !before.autoDeleteLowLikesEnabled) db.settings.autoDeleteEnabledAt = nowIso(); // この時刻より前の投稿は消さない
+    if (db.settings.autoDeleteLowLikesEnabled && !before.autoDeleteLowLikesEnabled) {
+      db.settings.autoDeleteEnabledAt = nowIso(); // この時刻より前の投稿は、下の過去分の期限までに限って消す
+      // ONにした時点で、過去分(ONより前の投稿)は3日に分けて時間をずらして消す(D-20261206-029)。利用者が期限・ずらす設定を同じ送信で指定したときはそれに従う
+      if (!("autoDeleteBacklogUntil" in input)) db.settings.autoDeleteBacklogUntil = new Date(Date.now() + 72 * 60 * 60_000).toISOString();
+      if (!("autoDeletePaced" in input)) db.settings.autoDeletePaced = true;
+    }
     if (!db.settings.autoDeleteLowLikesEnabled) db.settings.autoDeleteEnabledAt = "";
     if (before.geminiApiKey !== db.settings.geminiApiKey) invalidateModelCache();
     log(db, "info", "設定を保存しました。");
@@ -5526,6 +6034,7 @@ route("POST", "/api/threads-disconnect", async () => {
     d.settings.threadsUsername = "";
     d.settings.threadsTokenLastRefreshAttemptAt = "";
     d.settings.autoReplyPausedUntil = "";
+    resetRepostSkips(d);
     log(d, "info", "Threads連携を解除しました。");
   });
   return { status: 200, body: { ok: true } };
@@ -5953,6 +6462,8 @@ const SAFETY_DEFAULT_WORDS = [
   "必ず儲かる", "絶対儲かる", "絶対に儲かる", "確実に儲かる", "必ず稼げる", "絶対稼げる", "絶対に稼げる", "確実に稼げる", "誰でも稼げる", "100%稼げる", "元本保証", "利益保証", "返金保証で必ず",
   "死ね", "殺すぞ", "殺してやる", "ぶっ殺", "キチガイ", "ガイジ", "セックス", "エロ動画", "援交", "パパ活"
 ];
+// 禁止語に入れたときの言い換えの例（Threads集客セミナー 2026-12-03 のNGワード。語は設定 safetyBannedWords に入れたときだけ効く）
+const SAFETY_REPHRASE = { "副業": "仕事・自分の事業", "AI副業": "AIを使った仕事", "稼ぐ": "売上を作る", "稼げ": "売上を作れ", "稼い": "売上を作っ", "収入": "売上", "万円": "万（例: 売上100万・月10万を作る）", "絶対痩せる": "体が軽くなる工夫" };
 // 攻撃・差別の語は、打ち消しの文でも注意へ下げない
 const SAFETY_NO_SOFTEN_WORDS = new Set(["死ね", "殺すぞ", "殺してやる", "ぶっ殺", "キチガイ", "ガイジ"]);
 // 部分一致の誤爆を避ける: 語の直後がこの文字なら当てない（「ガイジンさん」＝外国の方 に「ガイジ」を当てない）
@@ -5977,6 +6488,16 @@ function safetyTextKey(post) {
 }
 function safetyHasUrl(text) {
   return /https?:\/\/|www\.[a-z0-9-]/i.test(String(text || ""));
+}
+// G6 の除外: 宣伝で利用者が「本文にURLを入れる」を明示した投稿だけ。印があり、その宣伝が今も linkInBody で、本文のURLが全部その宣伝のURLのときに限る(本文を後から別のURLに書き換えた・宣伝側で後からOFFにした、は止める。D-20261206-030・破壊2周目の弱点6)
+function campaignUrlExempt(post, text, settings) {
+  if (post?.campaignLinkInBody !== true || !post.campaignId) return false;
+  const c = (settings?.campaigns || []).find((x) => x.id === post.campaignId);
+  if (!c || !c.linkInBody || !c.url) return false;
+  const norm = (u) => String(u).replace(/[)）」』。、,.!！?？]+$/u, "").replace(/\/+$/, "").toLowerCase();
+  const base = norm(c.url);
+  const urls = String(text || "").match(/https?:\/\/[^\s]+|www\.[^\s]+/gi) || [];
+  return urls.length > 0 && urls.every((u) => norm(u) === base);
 }
 function safetyTopicTags(post) {
   const tags = new Set();
@@ -6086,7 +6607,7 @@ function evaluateSafety(post, context = {}) {
       if (n24 + 1 > max) add("G1", "blocked", `直近24時間の公開が${n24}件あり、これを出すと${n24 + 1}件になります。安全側の上限は${max}件です（公式上限は250件）。`, { count: n24 + 1, limit: max });
     }
     if (!guardOff) {
-      const limit = safetySetting(settings, "safetyDailyPostLimit");
+      const limit = shadowbanThrottleActive(settings, now) ? 1 : safetySetting(settings, "safetyDailyPostLimit"); // 閲覧の急落を検知した口座は72時間1日1本
       const countWithReposts = n24 + inWindow(reposts, ref - SAFETY_DAY_MS, ref) + 1;
       if (countWithReposts > limit) {
         add("G2", "blocked", `1日の上限（${limit}本）を超えます。上限は設定の安全確認で変えられます（目安）。`, { limit, count: countWithReposts });
@@ -6131,7 +6652,8 @@ function evaluateSafety(post, context = {}) {
     else if (worstPost && pct >= warnPct) add("G5", "warn", `自分の過去の投稿と${pct}%一致しています（暫定の目安）。`, { ratio: pct, similarPostId: worstPost.id, similarSnippet: String(worstPost.text || "").slice(0, 40) });
     if (post.rebuzzOf) add("G5", "warn", "過去の投稿を同じ文面で出し直す再投稿です。続けると同じ内容の繰り返しに見えやすくなります。", { rebuzzOf: post.rebuzzOf });
 
-    if (safetyHasUrl(text)) {
+    if (safetyHasUrl(text) && settings.safetyBlockUrlInPost === true && !post.replyToId && !campaignUrlExempt(post, text, settings)) add("G6", "blocked", "本文に外部リンク（URL）が入っています。この口座では本文にURLを入れない設定です。リンクはコメント欄・プロフィール・固定投稿に置いてください。", { urlInBody: true });
+    else if (safetyHasUrl(text)) {
       const recent = posts
         .filter((p) => p.id !== post.id && !p.replyToId && p.status === "published")
         .sort((a, b) => String(b.publishedAt || "").localeCompare(String(a.publishedAt || "")))
@@ -6149,7 +6671,8 @@ function evaluateSafety(post, context = {}) {
     if (pii.sensitive.length) add("G8", "blocked", `${pii.sensitive.join("・")}らしい並びが入っています。公開の場に出すと悪用されるおそれがあるため、消してください。`, { kinds: pii.sensitive, contact: pii.contact });
     else if (pii.contact.length) add("G8", "warn", `${pii.contact.join("・")}らしい並びが入っています。お店や教室など自分の連絡先ならそのまま出せます。ほかの人の情報なら消してください。`, { kinds: pii.contact });
     const words = safetyWordHits(settings, text);
-    if (words.blocked.length) add("G9", "blocked", `危険な表現・禁止語が入っています（${words.blocked.slice(0, 5).join("、")}）。断定や攻撃的・性的な表現は止められやすいため、言い換えてください。`, { words: words.blocked.slice(0, 10), softened: words.softened.slice(0, 10) });
+    const rephrase = words.blocked.map((w) => SAFETY_REPHRASE[w.normalize("NFKC")] ? `${w}→${SAFETY_REPHRASE[w.normalize("NFKC")]}` : "").filter(Boolean).slice(0, 5);
+    if (words.blocked.length) add("G9", "blocked", `危険な表現・禁止語が入っています（${words.blocked.slice(0, 5).join("、")}）。断定や攻撃的・性的な表現は止められやすいため、言い換えてください。${rephrase.length ? `言い換えの例: ${rephrase.join("、")}` : ""}`, { words: words.blocked.slice(0, 10), softened: words.softened.slice(0, 10), rephrase });
     else if (words.softened.length) add("G9", "warn", `注意の対象の語（${words.softened.slice(0, 5).join("、")}）がありますが、同じ文の中で打ち消し・注意喚起として使われているので止めていません。断定に読めないか確認してください。`, { softened: words.softened.slice(0, 10) });
   }
 
@@ -6296,7 +6819,7 @@ function safetySummary(db, now = Date.now()) {
       { key: "safetyDailyPostLimit", label: "1日の投稿の上限", value: `${safetySetting(s, "safetyDailyPostLimit")}本`, note: "直近24時間の投稿がこの本数を超えるなら止めます。Meta は基準を公開していません。多くするほど止められやすくなる目安です。設定の安全確認で変えられます。" },
       { key: "safetyMinIntervalMinutes", label: "投稿の最小間隔", value: `${safetySetting(s, "safetyMinIntervalMinutes")}分`, note: "予約の自動送信は止めずに後ろへずらします。手動の今すぐ投稿は注意だけです。" },
       { key: "safetySimilarBlockPct", label: "自分の過去投稿との一致", value: `${safetySetting(s, "safetySimilarBlockPct")}%以上で止める・${safetySetting(s, "safetySimilarWarnPct")}%以上で注意`, note: `直近${SAFETY_SIMILAR_WINDOW}件と比べます。` },
-      { key: "safetyLinkWarnCount", label: "外部リンクの割合", value: `直近10本中${safetySetting(s, "safetyLinkWarnCount")}本以上で注意`, note: "止めません。" },
+      { key: "safetyLinkWarnCount", label: "外部リンクの割合", value: `直近10本中${safetySetting(s, "safetyLinkWarnCount")}本以上で注意`, note: s.safetyBlockUrlInPost === true ? "この口座は本文にURLがある投稿を止めます（リンクはコメント欄・プロフィールへ）。" : "止めません。" },
       { key: "safetyReplySimilarPct", label: "自動返信の繰り返し", value: `直近20件と${safetySetting(s, "safetyReplySimilarPct")}%以上一致で止める`, note: "手動の返信は注意だけです。" },
       { key: "safetyReplyMaxPer24h", label: "24時間の返信数の上限", value: `${Math.min(THREADS_REPLY_DAILY_LIMIT, safetySetting(s, "safetyReplyMaxPer24h"))}件`, note: "公式上限1,000件の手前で止めます。ONでもOFFでも効きます。" }
     ],
@@ -6332,7 +6855,7 @@ function questionQualityIssue(post) {
 // 毎日の下書き(dailyDraftsTick)からも同じ処理を呼ぶため、名前を付けて取り出してある（中身は変えていない）
 // inTx: 呼び出し側が、下書きを保存する同じ書き込みの中で動かす処理 (d, created) => void（毎日の下書きが、検査での却下と持ち越し本数の更新を作成と同時に行うため）
 async function generatePostsHandler({ body, inTx }) {
-  const count = Math.min(Math.max(Number(body.count) || 8, 1), 12);
+  const count = Math.min(Math.max(Number(body.count) || 3, 1), 12); // 既定3本(セミナースライド33「生成は1回1〜3本」・D-20261206-029)
   const db = await readDb();
   const clean = (v) => String(v || "").replace(/\s+/g, " ").trim().slice(0, 300);
   const request = { ...body, goal: clean(body.goal), topic: clean(body.topic), count };
@@ -6340,7 +6863,9 @@ async function generatePostsHandler({ body, inTx }) {
   const today = /^\d{4}-\d{2}-\d{2}$/.test(body.date || "") ? body.date : jstYmd(Date.now());
   const themePlan = !request.topic || request.topic === "おまかせ" ? allocateThemes(db.settings.themes, db.posts, count, today) : [];
   request.themePlan = themePlan.length ? themePlan : undefined; // 呼び出し側から themePlan を渡されても使わない
-  const result = await callAiJson(db.settings, buildDraftPrompt(db, request), themePlan.length ? themedDraftSchema : draftSchema);
+  const withTree = body.withTree === true;
+  const baseSchema = themePlan.length ? themedDraftSchema : draftSchema;
+  const result = await callAiJson(db.settings, buildGenerationPrompt(db, request, withTree), withTree ? withTreeSchema(baseSchema) : baseSchema);
   // テーマは割り当て計画の順番で固定する。AI が返した theme は照合だけに使い、食い違えばログに残す（AI の自己申告で必須テーマが抜けないように・弱点4）
   const themeByPost = new Map();
   const themeMismatch = [];
@@ -6367,6 +6892,12 @@ async function generatePostsHandler({ body, inTx }) {
     const safety = evaluateSafety({ text, topicTag: post.topicTag }, { settings: db.settings, posts: [...db.posts, ...acceptedSoFar], stage: "generate" });
     const contentBlocked = safety.reasons.filter((r) => r.level === "blocked" && !SAFETY_RATE_RULES.has(r.rule));
     if (contentBlocked.length) { skipped.push({ reason: `安全確認（${contentBlocked.map((r) => r.rule).join("・")}）`, text: text.slice(0, 60) }); return false; }
+    if (withTree && String(post.tree || "").trim()) {
+      const tree = String(post.tree).trim();
+      const treeSafety = evaluateSafety({ text: tree, replyToId: "tree" }, { settings: db.settings, posts: db.posts, replies: [], stage: "reply" });
+      const treeBlocked = treeSafety.reasons.filter((r) => r.level === "blocked" && r.rule !== "G11");
+      if (treeBlocked.length || [...tree].length > THREADS_TEXT_LIMIT || safetyHasUrl(tree)) { skipped.push({ reason: `ツリーが検査に通らない（${treeBlocked.map((r) => r.rule).join("・") || "文字数かURL"}）`, text: text.slice(0, 60) }); return false; }
+    }
     acceptedSoFar.push({ id: `batch${acceptedSoFar.length}`, status: "approved", text, createdAt: nowIso() });
     return true;
   });
@@ -6385,7 +6916,8 @@ async function generatePostsHandler({ body, inTx }) {
         status: "review",
         scheduledAt: slots[index] || "",
         origin: d.settings.aiProvider || "gemini",
-        strategyMemo: result.strategyMemo || ""
+        strategyMemo: result.strategyMemo || "",
+        treeText: withTree ? String(post.tree || "") : ""
       })
     );
     const usedReferenceIds = selectDraftReferences(db, request).map((ref) => ref.id);
@@ -6557,7 +7089,7 @@ route("POST", "/api/campaigns/:id/generate", async ({ params }) => {
     const questionIssue = questionQualityIssue({ text });
     if (questionIssue) { skipped.push({ reason: questionIssue, text: text.slice(0, 60) }); continue; }
     // 宣伝投稿も同じ安全確認を通す（同じ文面の繰り返し G5 は、同じ回に作った案どうしも見る）
-    const safety = evaluateSafety({ text, topicTag: post.topicTag }, { settings: db.settings, posts: [...db.posts, ...accepted.map((a, i) => ({ id: `batch${i}`, status: "approved", text: a.text, createdAt: nowIso() }))], stage: "generate" });
+    const safety = evaluateSafety({ text, topicTag: post.topicTag, campaignId: campaign.id, campaignLinkInBody: Boolean(campaign.linkInBody && campaign.url) }, { settings: db.settings, posts: [...db.posts, ...accepted.map((a, i) => ({ id: `batch${i}`, status: "approved", text: a.text, createdAt: nowIso() }))], stage: "generate" });
     const contentBlocked = safety.reasons.filter((r) => r.level === "blocked" && !SAFETY_RATE_RULES.has(r.rule));
     if (contentBlocked.length) { skipped.push({ reason: `安全確認（${contentBlocked.map((r) => r.rule).join("・")}）`, text: text.slice(0, 60) }); continue; }
     accepted.push({ text, topicTag: post.topicTag });
@@ -6577,7 +7109,8 @@ route("POST", "/api/campaigns/:id/generate", async ({ params }) => {
       strategyMemo: result.strategyMemo || "",
       campaignId: campaign.id,
       campaignStartDate: campaign.startDate,
-      campaignEndDate: campaign.endDate
+      campaignEndDate: campaign.endDate,
+      campaignLinkInBody: Boolean(campaign.linkInBody && campaign.url)
     }));
     for (const post of created) post.safety = evaluateSafety(post, { settings: d.settings, posts: d.posts, stage: "generate" });
     d.posts.unshift(...created);
@@ -6710,6 +7243,7 @@ function addManualPost(d, body, opts = {}) {
     if (dayFullLimit) scheduleNote = `その日は1日の本数(${dayFullLimit}本)にすでに達しているため、予約せず承認待ちに入れました。利用者がこのまま承認すると、その日の本数(${dayFullLimit}本)を超えます。別の日を選ぶか、承認のときに日時を調整してください。`;
     else if (!d.settings.autoPublishEnabled) scheduleNote = "自動送信がOFFのため、予約せず承認待ちに入れました。承認して予約するには、利用者が自動送信をONにします。";
     else if (created.copyOverlapWarning) scheduleNote = "参考投稿との一致率が高いため、予約せず承認待ちに入れました。";
+    else if (existsSync(SALON_MARKER_PATH)) scheduleNote = "サロン版のため、予約時刻を付けて足しても承認待ちに入れました。利用者が本文を見て承認すると、付けた時刻で予約されます。";
     else {
       try {
         applyTransition(created, "approve", { safetyContext: { settings: d.settings, posts: d.posts } });
@@ -6739,17 +7273,20 @@ route("POST", "/api/supply/post", async ({ body }) => {
 });
 
 // 内容の編集。公開済みは編集不可。承認済み・予約済みの本文を変えたら承認待ちに戻す（承認した内容と別物になるため）。
-route("PUT", "/api/posts/:id", async ({ params, body }) => {
+route("PUT", "/api/posts/:id", async ({ params, body, headers }) => {
   const post = await withDb(async (d) => {
     const found = findOr404(d.posts, params.id, "投稿");
     assertNotInFlight(found.id);
     if (found.status === "published") throw new HttpError(409, "公開済みの投稿は編集できません。");
     const patch = pickContent(body);
+    // サロン版: 承認済み・予約済みの投稿の予約日時を変えられるのは画面だけ(承認待ちの下書きの日時や本文は AI が直せる。本文を変えると承認待ちに戻る)
+    if (isSalonEdition() && !fromScreen(headers) && ["approved", "scheduled"].includes(found.status) && "scheduledAt" in patch
+      && (normalizePost({ ...found, ...patch }).scheduledAt || "") !== (found.scheduledAt || "")) throw new HttpError(403, SALON_SCREEN_ONLY);
     const next = normalizePost({ ...found, ...patch, id: found.id, status: found.status, createdAt: found.createdAt });
     // 人が予約時刻を直したら、自動の振り直しの記録は終わり（遅延として数えない）
     // 画面は分までしか送らないので、秒以下の違いは人が直したことにしない
     if ("scheduledAt" in patch && Math.floor(Date.parse(next.scheduledAt || "") / 60000) !== Math.floor(Date.parse(found.scheduledAt || "") / 60000) && next.scheduledAt !== (found.scheduledAt || "")) { delete next.originalScheduledAt; delete next.rescheduledAt; delete next.rescheduleSkippedAt; }
-    const contentChanged = ["text", "format", "mediaUrl", "topicTag", "altText"].some((key) => (next[key] || "") !== (found[key] || ""));
+    const contentChanged = SEEN_CONTENT_FIELDS.some((key) => (next[key] || "") !== (found[key] || ""));
     if (contentChanged && found.publishFailedAt) {
       // 失敗後に本文を変えると、前回分が届いているかを本文で照合できない。印を残して公開時に知らせる
       next.textChangedAfterFailure = true;
@@ -6781,15 +7318,19 @@ route("PUT", "/api/posts/:id", async ({ params, body }) => {
     releaseHoldIfRescheduled(found, patch);
     // 型の欄は、空や7種以外を送ったら消す（Object.assign では前の値が残るため）
     for (const key of ["hookType", "patternId"]) if (key in patch && !(key in next)) delete found[key];
+    // ツリー（続き）を空にしたら消す。消さないと「続きは付けない」と直したつもりの古い続きが公開される
+    if ("treeText" in patch && !(next.treeText || "").trim()) delete found.treeText;
     return { value: found };
   });
   return { status: 200, body: { post } };
 });
 
-route("POST", "/api/posts/:id/transition", async ({ params, body }) => {
+route("POST", "/api/posts/:id/transition", async ({ params, body, headers }) => {
+  if (body?.action === "approve" || body?.action === "schedule") assertSalonScreenOnly(headers);
   const post = await withDb(async (d) => {
     const found = findOr404(d.posts, params.id, "投稿");
     assertNotInFlight(found.id);
+    if (isSalonEdition() && (body?.action === "approve" || body?.action === "schedule") && !seenMatches(found, body?.seen)) throw new HttpError(409, SALON_CONTENT_CHANGED);
     // 承認と同時に自動で予約された投稿へ「予約して」が重ねて来たとき（承認→日時つきの予約、の順に呼ぶ画面・会話の流れ）:
     // 日時なし・同じ分の日時ならそのまま成功。別の日時なら、予約を解除してから新しい日時で予約し直す。失敗したら予約済みに戻す
     let rescheduling = false;
@@ -6830,12 +7371,17 @@ route("POST", "/api/posts/:id/transition", async ({ params, body }) => {
   return { status: 200, body: { post } };
 });
 
-route("POST", "/api/posts/bulk-approve", async () => {
+route("POST", "/api/posts/bulk-approve", async ({ headers, body }) => {
+  assertSalonScreenOnly(headers);
   const { count, skipped } = await withDb(async (d) => {
     let n = 0;
     const skippedList = [];
     for (const post of d.posts) {
       if (post.status !== "review" || inFlight.has(post.id)) continue;
+      if (isSalonEdition() && !seenMatches(post, body?.seen?.[post.id])) {
+        skippedList.push({ postId: post.id, text: post.text.slice(0, 40), reason: SALON_CONTENT_CHANGED });
+        continue;
+      }
       try {
         applyTransition(post, "approve", { safetyContext: { settings: d.settings, posts: d.posts } });
         autoScheduleAfterApprove(d, post);
@@ -6881,7 +7427,8 @@ function applySafetyOverride(d, item, body, label, meta, keySource = item) {
   return rules;
 }
 
-route("POST", "/api/posts/:id/safety-override", async ({ params, body }) => {
+route("POST", "/api/posts/:id/safety-override", async ({ params, body, headers }) => {
+  assertSalonScreenOnly(headers); // サロン版: 安全確認で止まった投稿を出すかは、画面で本人が決める
   const post = await withDb(async (d) => {
     const found = findOr404(d.posts, params.id, "投稿");
     assertNotInFlight(found.id);
@@ -6894,7 +7441,8 @@ route("POST", "/api/posts/:id/safety-override", async ({ params, body }) => {
   return { status: 200, body: { post } };
 });
 
-route("POST", "/api/replies/:id/safety-override", async ({ params, body }) => {
+route("POST", "/api/replies/:id/safety-override", async ({ params, body, headers }) => {
+  assertSalonScreenOnly(headers);
   const reply = await withDb(async (d) => {
     const found = findOr404(d.replies, params.id, "コメント");
     if (found.status === "responded") throw new HttpError(409, "返信済みのコメントです。");
@@ -6911,14 +7459,16 @@ route("POST", "/api/replies/:id/safety-override", async ({ params, body }) => {
 route("GET", "/api/license", async () => ({ status: 200, body: licensePayload(await readDb()) })); // 応答の本文に status 項目があるので、必ず status/body の形で返す
 
 // 保留した予約を1件ずつ決める。「出す」は1操作（次の周で公開）、「破棄」は却下に移す
-route("POST", "/api/posts/:id/license-hold", async ({ params, body }) => {
+route("POST", "/api/posts/:id/license-hold", async ({ params, body, headers }) => {
+  assertSalonScreenOnly(headers); // サロン版: 保留した予約を出す・破棄するのは、画面で本人が1件ずつ決める
   const action = body?.action;
   if (action !== "publish" && action !== "discard") throw new HttpError(400, "action は publish か discard で指定してください。");
   const decided = await withDb(async (db) => ({ value: applyLicenseHold(db, params.id, action) }));
   return { status: 200, body: decided };
 });
 
-route("POST", "/api/posts/:id/publish", async ({ params }) => {
+route("POST", "/api/posts/:id/publish", async ({ params, headers }) => {
+  assertSalonScreenOnly(headers); // サロン版: 今すぐ公開も、画面で本人が押す
   // 状態検査とロック取得をDBロック内で行い、同じ投稿への同時リクエストを1本に絞る
   const { target, settings, blocked } = await withDb(async (d) => {
     const found = findOr404(d.posts, params.id, "投稿");
@@ -6944,7 +7494,7 @@ route("POST", "/api/posts/:id/publish", async ({ params }) => {
     inFlight.add(found.id);
     found.publishing = { startedAt: nowIso(), prevStatus: found.status, containerId: "" };
     found.manualPublish = true; // 手動公開の印（markPublished が、遅延の規則を手動用に切り替える）
-    return { value: { target: structuredClone(found), settings: d.settings } };
+    return { persist: true, releaseOnFail: found.id, value: { target: structuredClone(found), settings: d.settings } };
   });
   if (blocked) throw Object.assign(new HttpError(409, safetyMessage(blocked)), { safety: blocked });
   let result;
@@ -7094,7 +7644,8 @@ route("PUT", "/api/replies/:id", async ({ params, body }) => {
 });
 
 // スパムコメントを非表示にする（Threads側で「全員に対して非表示」。画面から元に戻せる。削除ではない）
-route("POST", "/api/replies/:id/hide", async ({ params, body }) => {
+route("POST", "/api/replies/:id/hide", async ({ params, body, headers }) => {
+  assertSalonScreenOnly(headers); // サロン版: 相手のコメントを隠すのは、画面で本人が決める
   const snapshot = await readDb();
   assertLicenseAllows(snapshot);
   const target = findOr404(snapshot.replies, params.id, "コメント");
@@ -7152,7 +7703,8 @@ route("POST", "/api/replies/:id/reconcile", async ({ params }) => {
   }
 });
 
-route("POST", "/api/replies/:id/respond", async ({ params, body }) => {
+route("POST", "/api/replies/:id/respond", async ({ params, body, headers }) => {
+  assertSalonScreenOnly(headers); // サロン版: 返信も、画面で全文を確認して送る(AI の道具や curl からは送れない)
   const lockKey = `reply:${params.id}`;
   const { text, settings, replyId, wasError } = await withDb(async (d) => {
     const reply = findOr404(d.replies, params.id, "コメント");
@@ -7366,6 +7918,7 @@ async function handleOauthCallback(res, url) {
       d.settings.threadsUserId = token.userId;
       d.settings.threadsUsername = token.username;
       d.settings.threadsTokenLastRefreshAttemptAt = "";
+      resetRepostSkips(d);
       log(d, "info", `Threadsと連携しました${token.username ? `（@${token.username}）` : ""}。`, { userId: token.userId, username: token.username, expiresAt: token.expiresAt });
     });
     return htmlPage(res, 200, "Threadsと連携しました", `<p>トークン有効期限: ${escapeHtml(token.expiresAt ? new Date(token.expiresAt).toLocaleString("ja-JP") : "不明")}</p><p><a href="${appOrigin()}/">運用アシスタントの画面に戻る</a>（戻ったら「再読み込み」を押してください）</p>`);
@@ -7375,7 +7928,7 @@ async function handleOauthCallback(res, url) {
   }
 }
 
-async function serveStatic(res, pathname) {
+async function serveStatic(res, pathname, headers) {
   const safePath = pathname === "/" ? "/index.html" : pathname;
   const filePath = normalize(join(PUBLIC_DIR, safePath));
   if (!filePath.startsWith(PUBLIC_DIR + sep)) {
@@ -7384,7 +7937,8 @@ async function serveStatic(res, pathname) {
   }
   try {
     const content = await readFile(filePath);
-    res.writeHead(200, { "content-type": MIME_TYPES[extname(filePath)] || "application/octet-stream", "cache-control": "no-cache" });
+    const isIndex = filePath === join(PUBLIC_DIR, "index.html");
+    res.writeHead(200, { "content-type": MIME_TYPES[extname(filePath)] || "application/octet-stream", "cache-control": "no-cache", ...(isIndex ? { "set-cookie": `${screenCookieName(headers)}=${SCREEN_TOKEN}; Path=/; HttpOnly; SameSite=Strict` } : {}) });
     res.end(content);
   } catch {
     res.writeHead(404);
@@ -7414,7 +7968,7 @@ const server = createServer(async (req, res) => {
       await withDb(async (d) => log(d, "info", `Metaから${url.pathname === "/threads/delete" ? "データ削除" : "連携解除"}の通知を受け取りました。`, { method: req.method }));
       return json(res, 200, { ok: true, url: `${appOrigin()}/`, confirmation_code: id("del") });
     }
-    return await serveStatic(res, url.pathname);
+    return await serveStatic(res, url.pathname, req.headers);
   } catch (error) {
     await appendErrorLog(error);
     if (!res.headersSent && error instanceof HttpError) json(res, error.status, { error: error.message, detail: error.detail || "" });
@@ -7425,21 +7979,26 @@ const server = createServer(async (req, res) => {
 // テスト用に内部関数を公開する（購入者が使うAPIではない）
 export { appendErrorLog };
 export const _internals = {
+  SEEN_FIELDS,
   classifySendFailure, recordSendAttempt, safeSendError, alreadyRepliedByMe, requeueNetworkFailedReplies, sendReplyNow, publishThreadsPost,
   styleWarnings,
-  recoverPublishing, reconcileFailedPublishes, findDuplicateBeforeResend, markPublishError, findSameTextSince, findRecentSameText, redactSecrets, ngramOverlap, buildStats, log, sanitizeLogMeta, isTransientThreadsError, isThreadsMissingObjectError, boundedBackoffMs, applyReplyFetchFailures, recordAutoDeleteFailureForTest: recordAutoDeleteFailure, isExposed, readDbFileWithRecovery, backupDbIfNeeded, DB_PATH, BACKUP_DIR,
+  recoverPublishing, reconcileFailedPublishes, findDuplicateBeforeResend, markPublishError, findSameTextSince, findRecentSameText, redactSecrets, ngramOverlap, buildStats, log, sanitizeLogMeta, isTransientThreadsError, isThreadsMissingObjectError, boundedBackoffMs, applyReplyFetchFailures, recordAutoDeleteFailureForTest: recordAutoDeleteFailure, treeDue, postTreesDue, TREE_DELAY_MS, lateCtaCandidates, postLateCtaDue, shadowbanSignal, shadowbanThrottleActive, applyShadowbanCheck, generatePostsHandler, autoDeleteShouldDelete, autoDeleteBacklogActive, autoDeletePacedDaily, autoDeletePacedRoom, autoDeletePacedDelayMs, deleteLowLikePosts, isExposed, readDbFileWithRecovery, backupDbIfNeeded, DB_PATH, BACKUP_DIR,
   toStrictSchema,
   REPLY_TEXT_BLOCKLIST,
-  autoReplyTick, classifySafeError, monitoringStatusPayload, buildDraftPrompt, selectDraftReferences, callAiJson, loadSharedPatterns, loadBuzzMemo, buzzMemoLines, selectSharedPatterns, typePerformance, buildSuggestionPrompt, generateSuggestion, HOOK_TYPES, researchTargets, questionQualityIssue,
+  autoReplyTick, profileInsightsTick, statePayload, buildGenerationPrompt, classifySafeError, monitoringStatusPayload, buildDraftPrompt, selectDraftReferences, callAiJson, loadSharedPatterns, loadBuzzMemo, buzzMemoLines, selectSharedPatterns, typePerformance, buildSuggestionPrompt, generateSuggestion, HOOK_TYPES, researchTargets, questionQualityIssue,
   diagnosticMeta, endpointKindForThreadsPath,
   evaluateSafety,
-  safetyMessage, safetySummary, safetyTextKey, allocateThemes, sanitizeThemes, sanitizeCampaigns, assertCampaignWindow, applyCampaignLink, campaignSlots, buildCampaignPrompt, autoRepostTick, rebuzzTopUp, SAFETY_DEFAULT_WORDS,
+  safetyMessage, safetySummary, safetyTextKey, allocateThemes, sanitizeThemes, sanitizeCampaigns, assertCampaignWindow, applyCampaignLink, campaignSlots, buildCampaignPrompt, autoRepostTick, postLateCtaDue, rebuzzTopUp, SAFETY_DEFAULT_WORDS,
   findFreeSlots, planLateReschedules,
   reconcileUncertainReply, reconcileUncertainReplies, replyDraftHold, retryEchoHeldReplies, REPLY_ECHO_HOLD,
   dailyDraftsDue, dailyDraftsTick,
   draftRepliesBatch, pickAiFailedForRecovery, recoverAiFailedReplies, REPLY_AI_RECOVERY_EVERY_MS, schedulerTick, assignSchedule, sanitizeSettings, applyTransition, normalizePost, readDb, withDb,
-  licenseTick, licenseDecisionOf, holdPastDueScheduled, applyLicenseHold, assertLicenseAllows, sendAutoReplies, applyLicenseSettingsChange, releaseHoldIfRescheduled,
+  licenseTick, licenseDecisionOf, holdPastDueScheduled, applyLicenseHold, assertLicenseAllows, sendAutoReplies, applyLicenseSettingsChange, releaseHoldIfRescheduled, autoScheduleAfterApprove, resetRepostSkips,
   setDbWriteHook: (fn) => { dbWriteHook = fn; },
+  readDbForState,
+  inFlightHasForTest: (key) => inFlight.has(key), inFlightAddForTest: (key) => inFlight.add(key),
+  unsavedDbInfo: () => (unsavedInfo ? { ...unsavedInfo } : null),
+  flushUnsavedDbForTest: async () => { lastUnsavedFlushAttempt = 0; await readDb(); },
   pauseBackgroundScheduler: () => { backgroundSchedulerPaused = true; },
   touchSchedulerLock: () => touchSchedulerLock(), schedulerLockHeldNow: () => schedulerLockHeld, restoreSchedulerLockForTest: () => { schedulerLockHeld = true; schedulerLockLost = false; } };
 
