@@ -34,21 +34,41 @@ try {
 }
 
 # 本体の生死（2秒で諦める）。401 はアクセスキー付きで動いている状態
-$serverLine = "本体サーバー: 停止中（利用者に 起動.cmd の実行か PC の再起動を案内する）"
+# ポートは既定 4173。THREADS_PORT が数字なら、その番号を見る(試験と、別の番号で動かしている人のため)
+# 時間切れでも、そのポートに待ち受けが無ければ「停止中」（混んだPCでは閉じたポートへの接続も2秒を超える・12-08 実測）
+function Test-ThreadsListening([string]$p) {
+    try { return [bool]([System.Net.NetworkInformation.IPGlobalProperties]::GetIPGlobalProperties().GetActiveTcpListeners() | Where-Object { $_.Port -eq [int]$p } | Select-Object -First 1) } catch { return $true }
+}
+$Port = if ($env:THREADS_PORT -match '^\d{2,5}$') { $env:THREADS_PORT } else { "4173" }
+$serverLine = "本体サーバー: 停止中（threads_status を呼ぶと本体を自動で起動する。それでもつながらなければ PC の再起動を案内する。起動.cmd は案内しない）"
 try {
-    $req = [System.Net.WebRequest]::Create("http://127.0.0.1:4173/api/state")
+    $req = [System.Net.WebRequest]::Create("http://127.0.0.1:$Port/api/state")
     $req.Timeout = 2000
     $req.Headers.Add("x-threads-ops", "1")
     try {
         $res = $req.GetResponse()
         $res.Close()
-        $serverLine = "本体サーバー: 稼働中（http://localhost:4173）"
+        $serverLine = "本体サーバー: 稼働中（http://localhost:${Port}）"
     } catch [System.Net.WebException] {
         $r = $_.Exception.Response
         # 待ち受けはあるのに答えない（固まり・混雑）は「停止」と分けて伝える。5分ごとの確認が数分で起動し直す
-        if ($r -and [int]$r.StatusCode -eq 401) { $serverLine = "本体サーバー: 稼働中（アクセスキー付き・http://localhost:4173）" } elseif ($_.Exception.Status -eq [System.Net.WebExceptionStatus]::Timeout) { $serverLine = "本体サーバー: 応答なし（固まっているか混んでいる。10〜15分ほどで自動で起動し直すので、少し待ってから確かめる。起動.cmd は押さなくてよい）" }
+        if ($r -and [int]$r.StatusCode -eq 401) { $serverLine = "本体サーバー: 稼働中（アクセスキー付き・http://localhost:${Port}）" } elseif ($_.Exception.Status -eq [System.Net.WebExceptionStatus]::Timeout -and (Test-ThreadsListening $Port)) { $serverLine = "本体サーバー: 応答なし（固まっているか混んでいる。10〜15分ほどで自動で起動し直すので、少し待ってから確かめる。起動.cmd は押さなくてよい）" }
     }
 } catch { }
+# 動いていないとき: 見張り役の最後の記録が「ポートを別のプログラムが使っているので起こし直さなかった」なら、そう伝える(30分以内の記録だけ)
+if ($serverLine -notmatch "稼働中") {
+    try {
+        $wdLog = Join-Path $BaseDir "data\watchdog.log"
+        if (Test-Path $wdLog) {
+            $lastLine = Get-Content -LiteralPath $wdLog -Tail 1 -Encoding UTF8
+            $last = $lastLine | ConvertFrom-Json
+            $age = ((Get-Date).ToUniversalTime() - ([DateTime]::Parse($last.at)).ToUniversalTime()).TotalMinutes
+            if ($last.by -eq "restart-win" -and ($last.reason -eq "port-owned-by-other" -or $last.reason -eq "port-still-busy") -and $age -lt 30) {
+                $serverLine = "本体サーバー: 起動できていない（ポート${Port}を別のプログラムが使っている。利用者に PC の再起動を案内し、直らなければ最近入れたソフトを確かめてもらう）"
+            }
+        }
+    } catch { }
+}
 
 # 接続に使う node の場所（インストーラーがフルパスを書く）が今もあるか。Node.js を入れ直すと消えることがある
 try {

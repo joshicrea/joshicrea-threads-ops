@@ -16,7 +16,8 @@ import { createServer } from "node:http";
 import { createServer as createHttpsServer } from "node:https";
 import { execFile } from "node:child_process";
 import { readFile, writeFile, mkdir, rename, stat, copyFile, unlink, readdir, utimes, link } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { tmpdir, homedir } from "node:os";
+import { shouldCheck as shouldCheckUpdate, isBusy as isUpdateBusy, runUpdate, settlePending, readState as readUpdateState, writeState as writeUpdateState, statusOf as updateStatusOf } from "./updater.js";
 import { spawn } from "node:child_process";
 import { existsSync, chmodSync, readFileSync, unlinkSync, readdirSync, statSync } from "node:fs";
 import { extname, join, normalize, sep, dirname, delimiter } from "node:path";
@@ -183,6 +184,7 @@ const defaultSettings = {
   threadsRedirectUri: process.env.THREADS_REDIRECT_URI || (PUBLIC_ORIGIN ? `${PUBLIC_ORIGIN}/oauth/callback` : "https://bizcrea.com/threads/callback.html"),
   threadsScopes: DEFAULT_SCOPES,
   autoPublishEnabled: false,
+  autoUpdate: true, // 本体の自動更新(updater.js)。false で止まる。お客様が画面かチャットで止められるよう設定に置く(12-08 破壊レポート1 致命傷1)
   autoFetchRepliesEnabled: true,
   autoFetchRepliesMinutes: 5,
   autoReplyEnabled: false,
@@ -1299,6 +1301,22 @@ function runClaudeCode(args, stdinText, timeoutMs = CLAUDE_CODE_TIMEOUT_MS) {
   });
 }
 
+// 文章を作る AI のログイン切れ・利用枠切れを覚えておき、画面の「今やること」と MCP の threads_status に出す(2026-12-07 洗い出し 稼働10番)。
+// それまでは生成を押した人にだけ一度出て、裏の下書き・自動返信の失敗はログに埋もれていた。次に成功したら消す。再起動では消える(次の失敗でまた出る)
+let aiAccountProblem = null;
+export function classifyAiAccountProblem(message) {
+  const m = String(message || "");
+  if (/ログインしていません|トークンが無効か期限切れ/.test(m)) return "login";
+  if (/利用上限に達しています/.test(m)) return "limit";
+  return "";
+}
+function noteAiResult(provider, message) {
+  const kind = message ? classifyAiAccountProblem(message) : "";
+  if (!message) { aiAccountProblem = null; return; }
+  if (kind) aiAccountProblem = { provider, kind, message, at: nowIso() };
+}
+export function aiAccountProblemOf() { return aiAccountProblem; }
+
 function humanizeClaudeCodeResult(resultText, stderr) {
   const text = `${resultText || ""}\n${stderr || ""}`;
   if (/not logged in|\/login|invalid.*token|token.*expired/i.test(text)) {
@@ -1327,12 +1345,15 @@ async function callClaudeCodeText(settings, prompt, { system, tools = "", maxTur
     data = JSON.parse(out.trim().split("\n").filter(Boolean).at(-1));
   } catch {
     const friendly = humanizeClaudeCodeResult(out, err);
+    noteAiResult("claude-code", friendly || "応答を読めませんでした");
     throw new HttpError(502, friendly || `Claude Code の応答を読めませんでした（終了コード ${code}）。`, (err || out).slice(0, 500));
   }
   if (data.is_error || data.subtype === "error" || code !== 0) {
     const friendly = humanizeClaudeCodeResult(data.result, err);
+    noteAiResult("claude-code", friendly || "エラー");
     throw new HttpError(502, friendly || `Claude Code がエラーを返しました: ${String(data.result || "").slice(0, 200)}`, String(data.result || "").slice(0, 500));
   }
+  noteAiResult("claude-code", "");
   return { text: String(data.result || ""), model: data.model || model, usage: data.usage || {} };
 }
 
@@ -1545,8 +1566,10 @@ async function callCodexText(settings, prompt, { schema, system = "", search = f
   await Promise.all([unlink(schemaPath).catch(() => {}), unlink(outPath).catch(() => {}), unlink(instructionsPath).catch(() => {})]);
   if (result.code !== 0 || !text.trim()) {
     const tail = result.err.slice(-600);
+    noteAiResult("codex", humanizeCodexResult(tail) || "エラー");
     throw new HttpError(502, humanizeCodexResult(tail) || `Codex がエラーを返しました（終了コード ${result.code}）。`, tail);
   }
+  noteAiResult("codex", "");
   return { text };
 }
 
@@ -5482,6 +5505,7 @@ async function schedulerTick() {
     if (snapshot.settings.threadsAccessToken && !tokenExpired && licenseAllowed) await rebuzzTopUp().catch((error) => appendErrorLog(error));
     if (snapshot.settings.threadsAccessToken && !tokenExpired && licenseAllowed) await autoRepostTick().catch((error) => appendErrorLog(error));
     if (!tokenExpired) await autoReplyTick();
+    await autoUpdateTick().catch((error) => appendErrorLog(error));
   } catch (error) {
     await appendErrorLog(error);
     tickResult.error = true;
@@ -5489,6 +5513,47 @@ async function schedulerTick() {
     schedulerRunning = false;
   }
   return tickResult;
+}
+
+// 固まった本体を restart-win.mjs が起こし直したことを、立ち上がった本体が画面のログに1回だけ出す(それまでは watchdog.log に残るだけだった・2026-12-07 洗い出し)。
+// 読むのは watchdog.log の末尾 64KB。前回知らせた時刻より新しい「起動した」記録だけを数える
+export function pendingRestartNotices(logText, sinceIso) {
+  const since = Date.parse(sinceIso || "") || 0;
+  return String(logText || "").split(/\r?\n/).map((l) => { try { return JSON.parse(l); } catch { return null; } })
+    .filter((e) => e && e.by === "restart-win" && e.action === "started" && Date.parse(e.at) > since);
+}
+async function reportWatchdogRestarts() {
+  const file = join(DATA_DIR, "watchdog.log");
+  if (!existsSync(file)) return;
+  const size = statSync(file).size;
+  const text = readFileSync(file).subarray(Math.max(0, size - 65536)).toString("utf8");
+  await withDb(async (db) => {
+    const found = pendingRestartNotices(text, db.settings.lastRestartNoticeAt);
+    if (!found.length) return { save: false };
+    const last = found[found.length - 1].at;
+    db.settings.lastRestartNoticeAt = last;
+    log(db, "info", `本体が応答しなくなっていたので、自動で起こし直しました(${found.length}回・最後は ${new Date(last).toLocaleString("ja-JP")})。予約投稿はこのあと順に出ます。`);
+  });
+}
+
+// 本体の自動更新(中身は updater.js)。導入先(~/.claude/threads-ops/app)から動くときだけ、6時間おきに新しい版を確かめる。
+// 定期処理の中で待つので、取得から導入処理を起こすまでの間は予約投稿が始まらない
+const UPDATE_STATE_FILE = join(DATA_DIR, "update-state.json");
+const SERVER_STARTED_AT = Date.now();
+async function autoUpdateTick() {
+  const state = readUpdateState(UPDATE_STATE_FILE);
+  const settled = settlePending(state, APP_VERSION);
+  if (settled) {
+    writeUpdateState(UPDATE_STATE_FILE, state);
+    await withDb(async (db) => { log(db, settled.level, settled.message); });
+  }
+  const snapshot = await readDb();
+  const gate = shouldCheckUpdate({ state, startedAt: SERVER_STARTED_AT, settings: snapshot.settings, root: ROOT });
+  if (!gate.ok || isUpdateBusy(snapshot.posts, inFlight.size)) return;
+  const r = await runUpdate({ appVersion: APP_VERSION, stateFile: UPDATE_STATE_FILE, workDir: join(DATA_DIR, "update-work"),
+    cacheDir: join(homedir(), ".claude", "plugins", "cache", "joshicrea", "joshicrea-threads-ops"), port: PORT });
+  if (r.action === "started") await withDb(async (db) => { log(db, "info", `新しい版 ${r.target} が出ていたので、自動で更新を始めました。数分で入れ替わります。`); });
+  else if (r.action === "failed") await withDb(async (db) => { log(db, "error", `新しい版 ${r.latest} への自動更新ができませんでした。24時間後にもう一度試します: ${r.reason}`); });
 }
 
 // ---------------------------------------------------------------------------
@@ -5855,6 +5920,8 @@ function statePayload(db, derived = {}) {
     https: httpsStatus,
     publicOrigin: PUBLIC_ORIGIN,
     version: APP_VERSION,
+    autoUpdate: updateStatusOf(UPDATE_STATE_FILE, { root: ROOT, settings: db.settings }),
+    aiAccountProblem: aiAccountProblemOf(),
     dataDir: DATA_DIR,
     safety: safetySummary(db),
     serverTime: nowIso()
@@ -8178,6 +8245,7 @@ export async function startServer(port = PORT, host = HOST) {
     throw new Error("外へ公開する形（HOST が 127.0.0.1 以外、または THREADS_PUBLIC_ORIGIN あり）では、アクセスキーが必要です。環境変数 THREADS_ACCESS_KEY（8文字以上）を設定して起動してください。");
   }
   recordMonitoringHeartbeat().catch((error) => appendErrorLog(error));
+  reportWatchdogRestarts().catch((error) => appendErrorLog(error));
   const timer = setInterval(async () => { await touchSchedulerLock(); if (!backgroundSchedulerPaused && schedulerLockHeld) { schedulerTick(); dailyDraftsTick().catch((error) => appendErrorLog(error)); } }, 60_000);
   const monitoringTimer = setInterval(() => { recordMonitoringHeartbeat().catch((error) => appendErrorLog(error)); }, MONITORING_HEARTBEAT_INTERVAL_MS);
   timer.unref();
