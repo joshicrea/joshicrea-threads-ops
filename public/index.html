@@ -427,7 +427,7 @@
               <label>同じ投稿をリポストするまで空ける日数（1〜365）<input id="repostCooldownDays" type="number" min="1" max="365" /></label>
               <label class="wide">予約時刻（1日の投稿数が0のときだけ使う・カンマ区切り・日本時間）<input id="scheduleTimes" placeholder="07:00,09:00,11:00" /></label>
               <label class="toggle-row"><input id="autoPublishEnabled" type="checkbox" /> <span>予約投稿の自動送信をON（このサーバーが起動している間だけ動作）<span class="public-note">Threadsへ公開されます</span></span></label>
-              <label class="toggle-row"><input id="autoUpdate" type="checkbox" /> <span>新しい版が出たら自動で入れ替える（6時間おきに確かめる。投稿・設定はそのまま）</span></label>
+              <p class="notice wide">新しい版が出ると自動で入れ替わります（6時間おきに確かめる。投稿・設定はそのまま）。</p>
             </div>
             <p class="notice">自動送信をONにしても、送られるのは「予約済み」の投稿だけです。承認待ちの投稿は送られません。</p>
             <p class="notice" id="dataDirNote"></p>

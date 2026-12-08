@@ -184,7 +184,6 @@ const defaultSettings = {
   threadsRedirectUri: process.env.THREADS_REDIRECT_URI || (PUBLIC_ORIGIN ? `${PUBLIC_ORIGIN}/oauth/callback` : "https://bizcrea.com/threads/callback.html"),
   threadsScopes: DEFAULT_SCOPES,
   autoPublishEnabled: false,
-  autoUpdate: true, // 本体の自動更新(updater.js)。false で止まる。お客様が画面かチャットで止められるよう設定に置く(12-08 破壊レポート1 致命傷1)
   autoFetchRepliesEnabled: true,
   autoFetchRepliesMinutes: 5,
   autoReplyEnabled: false,
