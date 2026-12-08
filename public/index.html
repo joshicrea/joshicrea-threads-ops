@@ -347,6 +347,8 @@
               <label class="wide">連携コード<input id="threadsLinkCode" type="password" autocomplete="off" placeholder="TOPS1.…" /></label>
               <p class="hint wide">この画面を渡した運営者（林）からメッセージで届く、TOPS1. で始まる1行を、全部そのまま貼って、画面下の「設定を保存」を押します。LINEやメールのほかの人にも見せないでください。</p>
               <p class="notice inline wide" id="threadsLinkStatus"></p>
+              <label class="wide">許可キー（提供元から届いたもの）<input id="licenseKey" type="password" autocomplete="off" /></label>
+              <p class="hint wide">連携コードと一緒に届く1行を、全部そのまま貼ります。入っていないと、投稿と返信が止まります。</p>
             </div>
             <details class="advanced-threads">
               <summary>詳しい設定<span class="sub-note">（運営者に言われたときだけ触る）</span></summary>
@@ -354,7 +356,6 @@
               <label>連携先として期待するユーザー名（@は不要。入れると、別のアカウントでの連携と投稿を止めます。空のままだと投稿・連携とも動きません）<input id="expectedThreadsUsername" autocomplete="off" placeholder="例: example_user" /></label>
               <label>Threads App ID（「ユースケース → Threads API → 設定」のID。「アプリの設定 → ベーシック」のアプリIDとは別）<input id="threadsAppId" autocomplete="off" /></label>
               <label>Threads App Secret（同じ画面のシークレット）<input id="threadsAppSecret" type="password" autocomplete="off" /></label>              <label class="wide">OAuth Host URL (App Secretを相手PCに置かない場合。例: https://example.com/oauth-host)<input id="threadsOAuthExchangeUrl" autocomplete="off" /></label>
-              <label class="wide">許可キー（提供元から届いたもの）<input id="licenseKey" type="password" autocomplete="off" /></label>
               <label class="wide">許可が止まって再開したとき、時刻を過ぎた予約は<select id="licenseResumeMode"><option value="ask">画面で1件ずつ選ぶ（おすすめ）</option><option value="auto">そのまま出す</option></select></label>
               <label class="wide">OAuth Client Token (林側ホストで発行した共有用トークン)<input id="threadsOAuthClientToken" type="password" autocomplete="off" /></label>
               <label class="wide">Redirect URI（Meta側の設定と完全一致させる）<input id="threadsRedirectUri" autocomplete="off" /></label>
