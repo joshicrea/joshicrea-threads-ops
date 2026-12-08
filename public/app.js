@@ -1260,7 +1260,6 @@ function renderSettings() {
   $("#scheduleFromHour").value = s.scheduleFromHour ?? 7;
   $("#scheduleToHour").value = s.scheduleToHour ?? 21;
   $("#autoPublishEnabled").checked = Boolean(s.autoPublishEnabled);
-  $("#autoUpdate").checked = s.autoUpdate !== false;
   $("#autoFetchRepliesEnabled").checked = s.autoFetchRepliesEnabled !== false;
   $("#autoFetchRepliesMinutes").value = s.autoFetchRepliesMinutes || 5;
   $("#autoReplyEnabled").checked = Boolean(s.autoReplyEnabled);
@@ -1467,7 +1466,6 @@ function collectSettings() {
     scheduleFromHour: $("#scheduleFromHour").value,
     scheduleToHour: $("#scheduleToHour").value,
     autoPublishEnabled: $("#autoPublishEnabled").checked,
-    autoUpdate: $("#autoUpdate").checked,
     autoFetchRepliesEnabled: $("#autoFetchRepliesEnabled").checked,
     autoFetchRepliesMinutes: $("#autoFetchRepliesMinutes").value,
     autoReplyEnabled: $("#autoReplyEnabled").checked,

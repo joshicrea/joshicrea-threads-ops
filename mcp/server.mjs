@@ -34,7 +34,7 @@ const SETTINGS_PROPS = {
   dailyDraftsCount: { type: "integer", description: "確認待ちの下書きを常に何本そろえておくか（0〜12・既定0=作らない）。確認待ちがこの本数を下回ったら、不足分だけ作る。運用代行サロンでは導入のときにお客様ごとに決める。作るのは確認待ちの下書きだけで、承認・予約・自動送信のONはしない" },
   dailyDraftsTime: { type: "string", description: "毎日の下書きを作り始める時刻の目安（日本時間・HH:mm・既定 09:00）。この時刻より前は作らない。過ぎたあとは、確認待ちが本数を下回っているときだけ不足分を作る" },
   aiProvider: { type: "string", enum: ["claude-code", "muse", "codex", "gemini"] }, claudeModel: { type: "string", enum: ["sonnet", "opus", "haiku"] },
-  autoPublishEnabled: { type: "boolean" }, autoUpdate: { type: "boolean" }, autoFetchRepliesEnabled: { type: "boolean" }, autoFetchRepliesMinutes: { type: "integer" },
+  autoPublishEnabled: { type: "boolean" }, autoFetchRepliesEnabled: { type: "boolean" }, autoFetchRepliesMinutes: { type: "integer" },
   autoReplyEnabled: { type: "boolean" }, autoReplyIntervalSec: { type: "integer" }, autoReplyDailyCap: { type: "integer" }, autoInsightsEnabled: { type: "boolean" },
   // アカバン防止ガード（出す前の安全確認）。数値は公式上限以外すべて暫定の目安
   safetyGuardEnabled: { type: "boolean", description: "出す前の安全確認。新規は既定ON・以前から使っているアカウントは既定OFF（推奨はON）。OFFでも公式上限の手前（G1 投稿・G11 返信の24時間件数）は止める。利用者が明示したときだけ変える" },
@@ -358,7 +358,7 @@ const tools = [
     inputSchema: { type: "object", properties: {}, additionalProperties: false },
     run: async () => {
       const s = (await api("/api/state")).settings;
-      const pick = ["expectedThreadsUsername", "threadsOAuthExchangeUrl", "aiProvider", "claudeModel", "brandName", "profile", "writingRules", "defaultCta", "scheduleTimes", "dailyDraftsCount", "dailyDraftsTime", "dailyDraftsLastDate", "autoPublishEnabled", "autoUpdate", "autoFetchRepliesEnabled", "autoFetchRepliesMinutes", "autoReplyEnabled", "autoReplyIntervalSec", "autoReplyDailyCap", "autoInsightsEnabled", "themes", "postsPerDay", "materials", "replyStyle", "campaigns", "safetyDailyPostLimit", "threadsUsername", "threadsTokenExpiresAt", "threadsRedirectUri"];
+      const pick = ["expectedThreadsUsername", "threadsOAuthExchangeUrl", "aiProvider", "claudeModel", "brandName", "profile", "writingRules", "defaultCta", "scheduleTimes", "dailyDraftsCount", "dailyDraftsTime", "dailyDraftsLastDate", "autoPublishEnabled", "autoFetchRepliesEnabled", "autoFetchRepliesMinutes", "autoReplyEnabled", "autoReplyIntervalSec", "autoReplyDailyCap", "autoInsightsEnabled", "themes", "postsPerDay", "materials", "replyStyle", "campaigns", "safetyDailyPostLimit", "threadsUsername", "threadsTokenExpiresAt", "threadsRedirectUri"];
       return Object.fromEntries(pick.map((k) => [k, s[k]]));
     }
   },

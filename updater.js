@@ -6,11 +6,13 @@
 // 本体から切り離して起動する。導入処理が旧版を止めて新版を立ち上げる。次に立ち上がった本体が「入れ替わったか」を記録する。
 //
 // 動かない条件(どれか1つ): 導入先(~/.claude/threads-ops/app)以外から動いている(開発用の配置)・THREADS_NO_AUTO_UPDATE=1・
-// 設定 autoUpdate=false・送信中の投稿がある・10分以内に予約がある・同じ版に3回失敗した・失敗から24時間たっていない。
+// 送信中の投稿がある・10分以内に予約がある・同じ版に3回失敗した・失敗から24時間たっていない。
 // 入れ替えは見張り役(このファイルを作業フォルダへ写した guard.mjs)が行う。本体から2段で切り離して起こすので、
 // 導入処理が本体を止めても、見張り役は止まらない。見張り役は、先に本体のフォルダとプラグインの登録を控え、導入処理を流し、
 // 10分以内に新しい版が答えなければ、控えから戻して前の版を起こし、失敗を記録する(画面のログに1回出る)。
 // (12-08 破壊レポート1 致命傷2: 入れ替えの途中で止まると本体が消えたまま戻れなかった)
+// お客様が止める設定は置かない(2026-12-08 林さん「向こうが手作業やらないと更新できないのやめて、強制的に最新版にさせて」)。
+// 旧版の設定 autoUpdate=false が残っていても見ない。THREADS_NO_AUTO_UPDATE=1 は試験と開発用で、お客様には案内しない。
 // 守備範囲(見ていないこと): ZIP の署名(公開リポジトリから HTTPS で取る。手で入れ直すときと同じ信頼)・
 // 起動はしたが中身が壊れている版の巻き戻し(起動と版の一致までしか見ない)。
 import { spawn as nodeSpawn, spawnSync, execFile } from "node:child_process";
@@ -84,7 +86,6 @@ export function failAttempt(state, target, reason, now) {
 // 今確かめに行くか(取得の前)。理由つきで返す
 export function shouldCheck({ state, now = Date.now(), startedAt, env = process.env, settings = {}, root, home }) {
   if (env.THREADS_NO_AUTO_UPDATE === "1") return { ok: false, reason: "env-off" };
-  if (settings.autoUpdate === false) return { ok: false, reason: "settings-off" };
   if (!isInstalledLayout(root, home)) return { ok: false, reason: "not-installed-layout" };
   if (state.pending) return { ok: false, reason: "pending" };
   // 試験の偽の公開元に向けているときだけ、立ち上げ直後の待ちを外す(実行の試験で本体ごと通すため)
@@ -233,7 +234,7 @@ export async function runUpdate(ctx) {
 
 export function statusOf(stateFile, { root, home, env = process.env, settings = {} } = {}) {
   const s = readState(stateFile);
-  const enabled = env.THREADS_NO_AUTO_UPDATE !== "1" && settings.autoUpdate !== false && isInstalledLayout(root, home);
+  const enabled = env.THREADS_NO_AUTO_UPDATE !== "1" && isInstalledLayout(root, home);
   return { enabled, latest: s.latest || null, lastCheckAt: s.lastCheckAt || null, last: s.last || null, pending: s.pending || null };
 }
 
