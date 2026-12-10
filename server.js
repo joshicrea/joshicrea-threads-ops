@@ -1887,7 +1887,7 @@ function oauthHostEndpoint(settings, action) {
 
 async function getThreadsAuthUrl(settings) {
   if (!settings.threadsOAuthExchangeUrl) return getLocalThreadsAuthUrl(settings);
-  if (!settings.expectedThreadsUsername) throw new HttpError(400, "Threads連携の前に、連携先として期待するユーザー名を設定してください。");
+  if (!settings.expectedThreadsUsername) throw new HttpError(400, "Threads連携の前に、設定「はじめに・連携」の「運営者向けの設定」にある「連携するアカウントのユーザー名」を入れて、「変更を保存」を押してください（連携コードを貼ると、ふつうは自動で入ります）。");
   // 既定の7権限のまま（連携コードを使わず手で設定した等）なら、方式Bの標準の5権限を送る
   let scopes = normalizeScopeList(!settings.threadsScopes || settings.threadsScopes === DEFAULT_SCOPES ? HOSTED_DEFAULT_SCOPES : settings.threadsScopes);
   let data;
@@ -6081,6 +6081,44 @@ route("POST", "/api/ai-check", async () => {
   return { status: 200, body: { provider, ok: Boolean(result.ok), greeting: String(result.greeting || ""), ms: Date.now() - started, command } };
 });
 
+// はじめての設定: このPCで使える「文章を作るAI」を調べる(読むだけ・何も保存しない・秘密の値は返さない)
+// recommended は、今選んでいるAIがこのPCで使えないときに切り替え先として出す候補(Claude Code が先、次に Codex)
+route("GET", "/api/ai-detect", async () => {
+  const db = await readDb();
+  const home = process.env.USERPROFILE || process.env.HOME || "";
+  const claudeCode = Boolean(claudeCommandPath());
+  const codex = Boolean(codexCommandPath());
+  const codexLoggedIn = codex && existsSync(join(home, ".codex", "auth.json"));
+  const current = db.settings.aiProvider || "gemini";
+  const usable = { "claude-code": claudeCode, codex: codexLoggedIn, gemini: Boolean(db.settings.geminiApiKey), muse: true }[current] ?? false;
+  const recommended = usable ? current : claudeCode ? "claude-code" : codexLoggedIn ? "codex" : "";
+  const checked = db.settings.lastAiCheckProvider === current && Boolean(db.settings.lastAiCheckAt);
+  return { status: 200, body: { current, usable, checked, claudeCode, codex, codexLoggedIn, recommended } };
+});
+
+// はじめての設定: 公開済みの投稿から、発信者名・自己紹介・文体の下書きを作る。保存はしない(本人が直してから保存する)
+route("POST", "/api/setup/profile-draft", async () => {
+  const db = await readDb();
+  const texts = db.posts
+    .filter((p) => p.status === "published" && !p.replyToId && String(p.text || "").trim())
+    .sort((a, b) => String(b.publishedAt || "").localeCompare(String(a.publishedAt || "")))
+    .slice(0, 30)
+    .map((p) => String(p.text).slice(0, 400));
+  if (texts.length < 3) throw new HttpError(400, "公開した投稿が3件以上あると、下書きを作れます。今は手で書いてください。");
+  const schema = { type: "object", properties: { brandName: { type: "string" }, profile: { type: "string" }, writingRules: { type: "string" } }, required: ["profile", "writingRules"] };
+  const prompt = [
+    "次は、ある発信者が Threads に公開した投稿です。ここに書かれていることだけを根拠に、設定の下書きを作ってください。",
+    "書かれていない実績・数字・肩書きは作らない。分からない項目は空文字にする。",
+    "profile: 誰に向けて・何を・どんな経験から発信しているかを3〜5文。",
+    "writingRules: 口調・語尾・1投稿の長さ・改行の入れ方・絵文字の有無を、投稿から読み取れる範囲で箇条書きにせず3〜5文。",
+    "brandName: 投稿の中で名乗っている名前があればそれ。無ければ空文字。",
+    "--- 投稿 ---",
+    ...texts.map((t, i) => `[${i + 1}] ${t}`)
+  ].join("\n");
+  const result = await callAiJson(db.settings, prompt, schema, { maxOutputTokens: 1200 });
+  return { status: 200, body: { brandName: String(result.brandName || "").slice(0, 80), profile: String(result.profile || "").slice(0, 1500), writingRules: String(result.writingRules || "").slice(0, 1500), used: texts.length } };
+});
+
 route("POST", "/api/refresh-threads-token", async () => {
   const db = await readDb();
   const token = await refreshThreadsToken(db.settings);
@@ -8104,7 +8142,7 @@ async function startHttps(host) {
     await appendErrorLog(error);
   }
   if (!hasCert) {
-    httpsStatus = { enabled: false, reason: "openssl が見つからず証明書を作れませんでした。Threads連携はアクセストークンを手動で貼る方法を使ってください。" };
+    httpsStatus = { enabled: false, reason: "openssl が見つからず証明書を作れませんでした。連携の戻り先をこの PC にしている場合だけ、連携に影響します（既定の戻り先なら影響しません）。" };
     return null;
   }
   const [key, cert] = await Promise.all([readFile(KEY_PATH), readFile(CERT_PATH)]);

@@ -4,6 +4,7 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>Threads運用アシスタント</title>
+    <link rel="icon" href="data:," />
     <link rel="stylesheet" href="/styles.css" />
   </head>
   <body>
@@ -199,7 +200,7 @@
               <label>目的<input id="goalInput" value="認知拡大と見込み客との接点作り" /></label>
               <label>テーマ<input id="topicInput" placeholder="例: AI活用で日々の業務を軽くする体験談" /><span class="sub-note" id="topicThemeNote" hidden>空欄のままにすると、設定の「発信テーマ」から混ぜて作ります</span></label>
               <label>投稿日（この日から予約時刻を順に割り当て）<input id="dateInput" type="date" /></label>
-              <label>本数<input id="countInput" type="number" min="1" max="12" value="3" /></label>
+              <label>今回作る本数<input id="countInput" type="number" min="1" max="12" value="3" /></label>
             </div>
             <div id="generateInputs" class="input-summary"></div>
             <p class="notice" id="generateNotice">生成した投稿は「承認待ち」として投稿キューに入ります。内容を確認して承認するまで外部には出ません。</p>
@@ -301,10 +302,69 @@
 
         <!-- 設定 -->
         <section class="view" id="settings">
-          <div class="panel">
-            <div class="panel-head"><h3>1. AI（文章生成）</h3><button class="button secondary" id="aiCheckBtn">接続テスト</button></div>
+          <nav class="settings-tabs" aria-label="設定の区分">
+            <button class="settings-tab active" type="button" data-sec="basic">はじめに・連携</button>
+            <button class="settings-tab" type="button" data-sec="content">発信の内容</button>
+            <button class="settings-tab" type="button" data-sec="pace">投稿のペース</button>
+            <button class="settings-tab" type="button" data-sec="replies">コメント対応</button>
+            <button class="settings-tab" type="button" data-sec="safety">安全</button>
+            <button class="settings-tab" type="button" data-sec="other">その他</button>
+          </nav>
+
+          <div class="panel wizard-entry" data-sec="basic">
+            <div class="wizard-entry-text">
+              <h3>はじめての設定</h3>
+              <p class="hint">届いた連携コードと許可キーを貼る・文章を作るAIを確かめる・あなたのこと・投稿のペース、の4つを順番に案内します。5分ほどです。</p>
+            </div>
+            <button class="button" type="button" id="openWizardBtn">はじめての設定を開く</button>
+          </div>
+
+          <div class="panel" data-sec="basic">
+            <div class="panel-head"><h3>Threadsとの連携</h3></div>
+            <div id="threadsConnection" class="connection-box"></div>
             <div class="form-grid">
-              <label>AIプロバイダ
+              <label class="wide">連携コード<span class="sub-note">運営者から届いた、TOPS1. で始まる1行を全部そのまま貼ります。ほかの人には見せないでください。</span><input id="threadsLinkCode" type="password" autocomplete="off" placeholder="TOPS1.…" /></label>
+              <p class="notice inline wide" id="threadsLinkStatus"></p>
+              <label class="wide">許可キー<span class="sub-note">連携コードと一緒に届く1行を、全部そのまま貼ります。入っていないと、投稿と返信が止まります。</span><input id="licenseKey" type="password" autocomplete="off" /></label>
+            </div>
+            <div class="row-actions">
+              <button class="button" id="threadsAuthBtn">Threadsと連携する</button>
+              <span class="notice inline warn" id="threadsAuthHint" hidden>先に連携コードを貼ってください。押すと保存してから連携の画面を開きます</span>
+              <span class="spacer"></span>
+              <button class="button secondary" id="refreshThreadsTokenBtn">連携を更新</button>
+              <button class="button secondary danger" id="threadsDisconnectBtn">連携を解除</button>
+            </div>
+            <details class="advanced-threads">
+              <summary>運営者向けの設定<span class="sub-note">（運営者に言われたときだけ触ります）</span></summary>
+            <div class="form-grid">
+              <label>連携するアカウントのユーザー名<span class="sub-note">@は不要。連携コードを貼ると自動で入ります。別のアカウントでの連携と投稿を止めるために使います</span><input id="expectedThreadsUsername" autocomplete="off" placeholder="例: example_user" /></label>
+              <label>Threads App ID<span class="sub-note">「ユースケース → Threads API → 設定」のID。「アプリの設定 → ベーシック」のアプリIDとは別です</span><input id="threadsAppId" autocomplete="off" /></label>
+              <label>Threads App Secret<span class="sub-note">同じ画面のシークレット</span><input id="threadsAppSecret" type="password" autocomplete="off" /></label>
+              <label class="wide">OAuth Host URL<span class="sub-note">App Secret をこのPCに置かない場合。例: https://example.com/oauth-host</span><input id="threadsOAuthExchangeUrl" autocomplete="off" /></label>
+              <label class="wide">許可が止まって再開したとき、時刻を過ぎた予約は<select id="licenseResumeMode"><option value="ask">画面で1件ずつ選ぶ（おすすめ）</option><option value="auto">そのまま出す</option></select></label>
+              <label class="wide">OAuth Client Token<span class="sub-note">運営者のホストで発行した共有用の値</span><input id="threadsOAuthClientToken" type="password" autocomplete="off" /></label>
+              <label class="wide">Redirect URI<span class="sub-note">Meta 側の設定と完全に一致させます</span><input id="threadsRedirectUri" autocomplete="off" /></label>
+              <label class="wide">Scopes<input id="threadsScopes" autocomplete="off" /></label>
+              <label class="wide">アクセストークン<span class="sub-note">手動で貼る場合だけ</span><input id="threadsAccessToken" type="password" autocomplete="off" /></label>
+            </div>
+            </details>
+            <details class="details" id="threadsSetupHelp">
+              <summary>連携がうまくいかないとき</summary>
+              <ol class="steps">
+                <li>「Threadsと連携する」を押すと、別のタブに Threads の許可の画面が開きます。連携するアカウントでログインしていることを確かめて、許可します</li>
+                <li>許可のあと「この接続ではプライバシーが保護されません」と出たら、「詳細設定」→「localhost にアクセスする」を押します（このパソコンの中だけで完結する画面なので、外には出ません）</li>
+                <li>「Threadsと連携しました」と出たら、この画面の右上の「再読み込み」を押します</li>
+                <li>許可の画面から先へ進めないときは、スマホの Threads アプリの「設定 → アカウント → ウェブサイトの権限 → テスター招待」で、自分のアカウントへの招待を承認してから、もう一度押します（必要な場合だけ）</li>
+                <li>それでも進まないときは、画面左の「問い合わせ」から、出ている文をそのまま送ってください</li>
+              </ol>
+              <p class="hint">Meta のアプリを自分で作って連携する場合（運営者から連携コードが届いていない方）は、上の「運営者向けの設定」に Threads App ID と Secret を入れ、Meta 側の「Redirect Callback URLs」に <code>https://localhost:4174/oauth/callback</code> を登録してから「Threadsと連携する」を押します。うまくいかないときは、Meta の Threads API 設定画面の「ユーザートークン生成ツール」で発行した値を「アクセストークン」に貼って保存します。</p>
+            </details>
+          </div>
+
+          <div class="panel" data-sec="basic">
+            <div class="panel-head"><h3>文章を作るAI</h3><button class="button secondary" id="aiCheckBtn">使えるか確かめる</button></div>
+            <div class="form-grid">
+              <label>使うAI
                 <select id="aiProvider">
                   <option value="claude-code">Claude Code</option>
                   <option value="muse">Muse</option>
@@ -312,163 +372,157 @@
                   <option value="gemini">Gemini API（Google AI Studio のキー）</option>
                 </select>
               </label>
-              <label data-provider="claude-code">Claude Code のモデル
+              <label data-provider="claude-code">文章の質と速さ
                 <select id="claudeModel">
-                  <option value="sonnet">sonnet（速い・普段使い）</option>
-                  <option value="opus">opus（高品質・遅め）</option>
-                  <option value="haiku">haiku（最速・軽い用途）</option>
+                  <option value="sonnet">ふつう（おすすめ）</option>
+                  <option value="opus">ていねい（時間がかかる）</option>
+                  <option value="haiku">はやい（短い文向け）</option>
                 </select>
               </label>
-              <label data-provider="codex">Codex のモデル（空欄なら Codex の既定）<input id="codexModel" placeholder="例: gpt-5-codex" /></label>
-              <label data-provider="gemini">Gemini APIキー<input id="geminiApiKey" type="password" autocomplete="off" placeholder="AIza..." /></label>
-              <label data-provider="gemini">Gemini モデル<input id="geminiModel" placeholder="自動選択" /></label>
-              <label class="toggle-row" data-provider="gemini"><input id="geminiModelAuto" type="checkbox" /> モデルを自動で選ぶ（無料枠で詰まりにくい Flash Lite 系を優先）</label>
+              <label data-provider="codex">Codex のモデル<span class="sub-note">空欄なら Codex の既定を使います</span><input id="codexModel" placeholder="例: gpt-5-codex" /></label>
+              <label data-provider="gemini">Gemini のキー<input id="geminiApiKey" type="password" autocomplete="off" placeholder="AIza..." /></label>
+              <label data-provider="gemini">Gemini のモデル<input id="geminiModel" placeholder="自動選択" /></label>
+              <label class="toggle-row" data-provider="gemini"><input id="geminiModelAuto" type="checkbox" /> モデルを自動で選ぶ（無料の範囲で止まりにくいものを優先）</label>
             </div>
             <div class="row-actions" data-provider="gemini">
-              <button class="button secondary" id="autoGeminiModelBtn">モデル一覧を取得して自動選択</button>
+              <button class="button secondary" id="autoGeminiModelBtn">使えるモデルを調べて選ぶ</button>
               <span class="notice inline" id="geminiStatus"></span>
             </div>
-            <p class="notice" data-provider="claude-code">このPCにインストール済みの Claude Code を裏で呼びます。Claude Code でログイン済みなら追加設定は不要です。利用量は Claude の契約枠から消費されます。</p>
-            <p class="notice" data-provider="codex">このPCにインストール済みの Codex CLI（OpenAI）を裏で呼びます。ターミナルで <code>codex</code> を起動して ChatGPT アカウントでログイン済みなら追加設定は不要です。利用量は ChatGPT の契約枠から消費されます（1回あたり Claude Code より多め）。Webで集めた参考・参考投稿の Web検索も使えます。</p>
-            <p class="notice" data-provider="gemini">無料枠には1分あたり・1日あたりの回数制限があります。上限に達すると自動で待って再試行しますが、続けて使う場合はGoogle AI Studioで課金設定を入れてください。</p>
+            <p class="hint" data-provider="claude-code">このパソコンに入っている Claude Code を裏で使います。Claude Code にログイン済みなら、ほかの設定は要りません。使った分は Claude の契約の枠から減ります。デスクトップのアプリ版の Claude だけでは動きません。</p>
+            <p class="hint" data-provider="codex">このパソコンに入っている Codex CLI（OpenAI）を裏で使います。ChatGPT のアカウントでログイン済みなら、ほかの設定は要りません。使った分は ChatGPT の契約の枠から減ります（1回あたり Claude Code より多め）。</p>
+            <p class="hint" data-provider="gemini">無料の範囲には、1分あたり・1日あたりの回数の上限があります。上限に届くと自動で待ってやり直します。続けて多く使う場合は、Google AI Studio で支払いの設定を入れてください。</p>
             <p class="notice" data-provider="muse">文章は、お客様ご自身の Muse が作ります。このツールは文章を作りません。
-              Muse が作った投稿案は、ここで内容を確認して承認してから公開されます。Muse が作った返信文も、自動では送られません。内容を確認して送信を押してください。このため、下の「AIが判定して自動で返信する」と「毎日の下書き」の設定は、Muse のときは動きません。
+              Muse が作った投稿案は、ここで内容を確認して承認してから公開されます。Muse が作った返信文も、自動では送られません。内容を確認して送信を押してください。このため、「コメント対応」の「AIが判定して自動で返信する」と「毎日の下書き」の設定は、Muse のときは動きません。
               予約した投稿の公開と、Threads 連携の更新は、このツールが自分で行います。
-              Muse 側の設定として、Muse に「15分ごとに、このツール（この画面と同じアドレス）へ定期の連絡を送る」予定を入れてください。連絡の送り先は、画面のアドレスの後ろに /api/tick を付けたもの(POST /api/tick)です。送るときは、ヘッダ x-threads-ops: 1 と x-threads-caller: muse を付けます（アクセスキーを設定している場合は x-threads-key も）。連絡が届いた時刻がここの「接続テスト」に出ます。まだ呼ばれていない間は「Muse からの接続待ち」と出ます。</p>
+              Muse 側の設定として、Muse に「15分ごとに、このツール（この画面と同じアドレス）へ定期の連絡を送る」予定を入れてください。連絡の送り先は、画面のアドレスの後ろに /api/tick を付けたもの(POST /api/tick)です。送るときは、ヘッダ x-threads-ops: 1 と x-threads-caller: muse を付けます（「その他」の「この画面の合言葉」を設定している場合は x-threads-key も）。連絡が届いた時刻がここの「使えるか確かめる」に出ます。まだ呼ばれていない間は「Muse からの接続待ち」と出ます。</p>
             <p class="notice inline" id="researchProviderNote"></p>
             <p class="notice supply-warning" id="museSupplyNote" role="alert" hidden><span id="museSupplyText"></span></p>
             <p class="notice" id="providerMigratedNote" hidden><span id="providerMigratedText"></span> <button class="button secondary" id="providerMigratedAckBtn" type="button">確認した</button></p>
           </div>
-
-          <div class="panel">
-            <div class="panel-head"><h3>2. Threads連携</h3></div>
-            <div id="threadsConnection" class="connection-box"></div>
+          <div class="panel" data-sec="content">
+            <div class="panel-head"><h3>あなたのこと</h3></div>
+            <p class="hint">ここに書いたことと過去の投稿にあることだけを使って、AIが投稿を書きます。書いていない実績や数字は作りません。</p>
             <div class="form-grid">
-              <label class="wide">連携コード<input id="threadsLinkCode" type="password" autocomplete="off" placeholder="TOPS1.…" /></label>
-              <p class="hint wide">この画面を渡した運営者（林）からメッセージで届く、TOPS1. で始まる1行を、全部そのまま貼って、画面下の「設定を保存」を押します。LINEやメールのほかの人にも見せないでください。</p>
-              <p class="notice inline wide" id="threadsLinkStatus"></p>
-              <label class="wide">許可キー（提供元から届いたもの）<input id="licenseKey" type="password" autocomplete="off" /></label>
-              <p class="hint wide">連携コードと一緒に届く1行を、全部そのまま貼ります。入っていないと、投稿と返信が止まります。</p>
+              <label>名前・屋号<input id="brandName" placeholder="例: 自宅サロン はなみずき" /></label>
+              <label>投稿の最後に添える案内<span class="sub-note">任意。例: 「プロフィールのリンクから無料相談へ」。無ければ空のままで大丈夫です</span><input id="defaultCta" placeholder="例: プロフィールのリンクから無料相談へ" /></label>
+              <label class="wide">誰に・何を届けているか<span class="sub-note">誰に向けて、何を、どんな経験から発信しているかを2〜5文で</span><textarea id="profile" rows="4" placeholder="例: 50代の女性に向けて、自宅でできる温活を発信しています。冷えに悩んだ自分の経験から…"></textarea></label>
+              <label class="wide">投稿の書き方<span class="sub-note">口調・語尾・使わない言葉・改行・絵文字を使うかどうか</span><textarea id="writingRules" rows="4" placeholder="例: です・ます調でやさしく書く。絵文字は使わない。最後はコメントしやすい問いで終える"></textarea></label>
+              <label class="wide">題材にしてよいもの<span class="sub-note">任意。作品・商品・日常・実績・こだわり・よく聞かれること。写真が無くても大丈夫です</span><textarea id="materials" rows="4"></textarea></label>
+              <label class="wide">返信の書き方<span class="sub-note">任意。空なら上の投稿の書き方で返信します</span><textarea id="replyStyle" rows="3" placeholder="例: 親しみやすい口調で、短く受け止める"></textarea></label>
             </div>
-            <details class="advanced-threads">
-              <summary>詳しい設定<span class="sub-note">（運営者に言われたときだけ触る）</span></summary>
-            <div class="form-grid">
-              <label>連携先として期待するユーザー名（@は不要。入れると、別のアカウントでの連携と投稿を止めます。空のままだと投稿・連携とも動きません）<input id="expectedThreadsUsername" autocomplete="off" placeholder="例: example_user" /></label>
-              <label>Threads App ID（「ユースケース → Threads API → 設定」のID。「アプリの設定 → ベーシック」のアプリIDとは別）<input id="threadsAppId" autocomplete="off" /></label>
-              <label>Threads App Secret（同じ画面のシークレット）<input id="threadsAppSecret" type="password" autocomplete="off" /></label>              <label class="wide">OAuth Host URL (App Secretを相手PCに置かない場合。例: https://example.com/oauth-host)<input id="threadsOAuthExchangeUrl" autocomplete="off" /></label>
-              <label class="wide">許可が止まって再開したとき、時刻を過ぎた予約は<select id="licenseResumeMode"><option value="ask">画面で1件ずつ選ぶ（おすすめ）</option><option value="auto">そのまま出す</option></select></label>
-              <label class="wide">OAuth Client Token (林側ホストで発行した共有用トークン)<input id="threadsOAuthClientToken" type="password" autocomplete="off" /></label>
-              <label class="wide">Redirect URI（Meta側の設定と完全一致させる）<input id="threadsRedirectUri" autocomplete="off" /></label>
-              <label class="wide">Scopes<input id="threadsScopes" autocomplete="off" /></label>
-              <label class="wide">アクセストークン（手動で貼る場合のみ）<input id="threadsAccessToken" type="password" autocomplete="off" /></label>
-            </div>
-            </details>
-            <div class="row-actions">
-              <button class="button secondary" id="threadsAuthBtn">Threadsと連携する</button>
-              <span class="notice inline warn" id="threadsAuthHint" hidden>先に連携コードを入れて保存します</span>
-              <button class="button secondary" id="refreshThreadsTokenBtn">トークンを更新</button>
-              <button class="button secondary danger" id="threadsDisconnectBtn">連携を解除</button>
-            </div>
-            <details class="details" id="threadsSetupHelp">
-              <summary>設定手順<span class="sub-note">（Meta アプリを自分で作る場合だけ。運営者から連携コードが届いた方は読まなくてよい）</span></summary>
-              <ol class="steps">
-                <li>Meta for Developers でアプリを作成し、ユースケースに Threads API を追加する</li>
-                <li>左メニュー「ユースケース」→ Threads API の「設定」を開く。ここに表示される <b>Threads App ID</b> と <b>Threads App Secret</b> を使う（「アプリの設定 → ベーシック」のアプリIDを使うと「アプリIDが送信されませんでした」エラーになる）</li>
-                <li>同じ画面の「Redirect Callback URLs」に <code>https://localhost:4174/oauth/callback</code> を登録して保存する（Meta は https しか受け付けない。このツールが自己署名証明書で https://localhost:4174 を立てる）。localhost だと「フォームを保存できません」になる場合は、ツール同梱の relay フォルダの4ファイルを自分の公開サイトに置き、その公開URLを Meta の3欄と上の Redirect URI に入れる（relay/README.md 参照）</li>
-                <li>Threads App ID と Secret を上に貼り、「設定を保存」を押す</li>
-                <li>「Threadsと連携する」を押し、Threads側で許可する（Threadsアプリの「設定 → アカウント → ウェブサイトの権限 → テスター招待」で自分のアカウントをテスターに追加しておく必要がある場合がある）</li>
-                <li>許可後、ブラウザに「この接続ではプライバシーが保護されません」と出たら「詳細設定」→「localhost にアクセスする」を押す（自己署名証明書のため。localhost 内で完結するので外部には出ない）</li>
-                <li>「Threadsと連携しました」と表示されたら、この画面で「再読み込み」</li>
-                <li>うまくいかない場合の代替: Meta の Threads API 設定画面にある「ユーザートークン生成ツール」で自分のアカウントのトークンを発行し、上の「アクセストークン（手動で貼る場合のみ）」に貼って保存する</li>
-              </ol>
+            <details class="details">
+              <summary>題材をパソコンのフォルダから読む（任意）</summary>
+              <div class="form-grid">
+                <label class="wide">題材のフォルダ<span class="sub-note">フォルダの中の .md と .txt を読んで題材にします（中身はAIに送られます。見られたくないファイルは入れないでください）。写真や動画はファイル名だけを使います</span><input id="materialFolder" placeholder="例: C:\Users\あなた\Documents\threads素材" /></label>
+              </div>
             </details>
           </div>
 
-          <div class="panel">
-            <div class="panel-head"><h3>3. 発信者</h3></div>
-            <div class="form-grid">
-              <label>発信者名・ブランド名<input id="brandName" /></label>
-              <label>基本CTA（誘導先。無ければ空）<input id="defaultCta" placeholder="例: プロフィールのリンクから無料相談へ" /></label>
-              <label class="wide">プロフィール・事業内容<textarea id="profile" rows="4" placeholder="誰に・何を・どんな経験から発信しているか"></textarea></label>
-              <label class="wide">投稿の文体ルール<textarea id="writingRules" rows="4" placeholder="投稿を書くときの口調・禁止語・改行・絵文字の可否"></textarea></label>
-              <label class="wide">見せられるもの・素材（任意）<textarea id="materials" rows="4" placeholder="作品・商品・日常・実績・こだわり・好きなもの・よく聞かれること。写真が無くても大丈夫です。ここに書いたものと過去の投稿にあるものだけを、投稿の題材にします"></textarea></label>
-              <label class="wide">素材フォルダ（任意・このパソコン上のフォルダ）<input id="materialFolder" placeholder="例: C:\Users\あなた\Documents\threads素材" /></label>
-              <p class="hint wide">フォルダ直下の .md と .txt を読んで投稿の素材にします（内容はAIに送られます。見られたくないファイルは入れないでください）。写真や動画はファイル名だけを使います。</p>
-              <label class="wide">返信の文体ルール（任意）<textarea id="replyStyle" rows="4" placeholder="例: 親しみやすい口調で、短く受け止める。絵文字を使う。空なら、上の投稿の文体で返信します"></textarea></label>
-            </div>
-          </div>
-
-          <div class="panel">
-            <div class="panel-head"><h3>4. 発信テーマ（任意）</h3><button class="button secondary" type="button" id="addThemeBtn">テーマを足す</button></div>
-            <p class="hint">発信する話題を、いくつか分けて登録できます（例: 温活／韓国ドラマ好きの50〜60代／60代の生き方）。投稿生成でテーマを空欄にすると、ここから「出す量」の割合で混ぜて作ります。「何日に1回は必ず」を選んだテーマは、その日数があいたら必ず入れます。1回の生成で入る必須テーマは各1本までなので、数日分をまとめて作ると2日目以降には入りません（毎日作るか、日を分けて作ってください）。1つも登録しなければ、今までどおりです。</p>
+          <div class="panel" data-sec="content">
+            <div class="panel-head"><h3>発信テーマ（任意）</h3><button class="button secondary" type="button" id="addThemeBtn">テーマを足す</button></div>
+            <p class="hint">話題をいくつかに分けて登録できます（例: 温活／韓国ドラマ好きの50〜60代／60代の生き方）。投稿を作るときにテーマを空にすると、ここから「出す量」の割合で混ぜます。1つも登録しなければ、あなたのことをもとに作ります。</p>
+            <details class="details">
+              <summary>「何日に1回は必ず」のくわしい動き</summary>
+              <p class="hint">「何日に1回は必ず」を選んだテーマは、その日数があいたら必ず入れます。1回の生成で入る必須テーマは各1本までなので、数日分をまとめて作ると2日目以降には入りません（毎日作るか、日を分けて作ってください）。</p>
+            </details>
             <div id="themeRows" class="setting-rows"></div>
           </div>
 
-          <div class="panel">
-            <div class="panel-head"><h3>5. 宣伝したいもの（任意）</h3><button class="button secondary" type="button" id="addCampaignBtn">宣伝を足す</button></div>
-            <p class="hint">期間が決まっているお知らせを登録し、「宣伝投稿を作る」を押すと、期間の毎日に1本ずつ（1日の本数を変えたときはその数）の投稿案が承認待ちに入ります。承認するまで外には出ません。期間の外の日時には予約できません。宣伝の投稿は読まれにくいので、1日1本をおすすめします。本文には、ふだんはURLを入れず「プロフィールのリンクから」と書きます。</p>
+          <div class="panel" data-sec="content">
+            <div class="panel-head"><h3>お知らせしたいもの（任意）</h3><button class="button secondary" type="button" id="addCampaignBtn">お知らせを足す</button></div>
+            <p class="hint">期間が決まっているお知らせ（講座・電子書籍・イベントなど）を登録し、「宣伝投稿を作る」を押すと、期間の毎日に1本ずつの投稿案が承認待ちに入ります。承認するまで外には出ません。お知らせの投稿は読まれにくいので、1日1本がおすすめです。本文には、ふだんはURLを入れず「プロフィールのリンクから」と書きます。</p>
             <div id="campaignRows" class="setting-rows"></div>
           </div>
-
-          <div class="panel">
-            <div class="panel-head"><h3>6. 運用</h3></div>
-            <p class="notice warn">1日の投稿数の目安: はじめは6本です（下の「1日の投稿数」を0のままにすると、予約時刻の6つの枠で1日6本になります）。「7. 出す前の安全確認の数値」の1日の投稿の上限より多く予約すると、超えた分はいったん止まり、直近24時間の本数が減ってから自動で出し直すので、予定の時刻より遅れます。1日30本は、スパムとみなされて規制を受けやすい数なので、この数にしないでください。アカウントが育って、フォロワーが増え、コメントなどの反応が安定して続くようになってから、少しずつ増やします（例: 6本を8本にして1週間様子を見る。そのときは1日の投稿の上限も同じ数に上げます）。数を変えた日は、記録に残してください。規制の警告が出たら、すぐ前の数に戻します。この30本という数字は提供元の経験にもとづく目安で、Threads が基準を公開しているわけではありません。</p>
+          <div class="panel" data-sec="pace">
+            <div class="panel-head"><h3>投稿のペース</h3></div>
+            <p class="notice pace-summary" id="paceSummary"></p>
             <div class="form-grid">
-              <label class="wide">この画面のアクセスキー（任意・8文字以上。同じPCの別ユーザーや、外から開くときの合言葉。空欄なら不要）<input id="accessKey" type="password" autocomplete="off" /></label>
-              <label>1日の投稿数（1以上なら下の予約時刻は使わず、時間帯の中でランダムな時刻にします。0=下の固定時刻）<input id="postsPerDay" type="number" min="0" max="100" /></label>
-              <label>投稿の開始時（日本時間・0〜23）<input id="scheduleFromHour" type="number" min="0" max="23" /></label>
-              <label>投稿の終了時（日本時間・1〜24。開始時より後にします）<input id="scheduleToHour" type="number" min="1" max="24" /></label>
-              <label class="toggle-row wide"><input id="rebuzzEnabled" type="checkbox" /> <span>バズ投稿の再投稿をON（過去に閲覧数が多かった投稿を、同じ文面で毎日自動で予約します。予約投稿の自動送信がONなら、そのまま公開されます）<span class="public-note">Threadsへ公開されます</span></span></label>
-              <label>バズ再投稿の1日の本数（0〜50・上の投稿の開始時〜終了時に散らします）<input id="rebuzzPerDay" type="number" min="0" max="50" /></label>
-              <label>バズ再投稿の対象にする閲覧数の下限<input id="rebuzzMinViews" type="number" min="0" max="1000000" /></label>
-              <label>同じ投稿を再投稿するまで空ける日数（1〜365）<input id="rebuzzCooldownDays" type="number" min="1" max="365" /></label>
-              <label class="toggle-row wide"><input id="repostEnabled" type="checkbox" /> <span>自分の投稿の自動リポストをON（閲覧数の多い自分の投稿を、Threadsのリポスト機能で1日に決めた回数まで、投稿の開始時〜終了時のあいだに自動で行います。取り消しはThreads側で行います）<span class="public-note">Threadsへ公開されます</span></span></label>
-              <label>自動リポストの1日の回数（0〜50）<input id="repostPerDay" type="number" min="0" max="50" /></label>
-              <label>自動リポストの対象にする閲覧数の下限<input id="repostMinViews" type="number" min="0" max="1000000" /></label>
-              <label>同じ投稿をリポストするまで空ける日数（1〜365）<input id="repostCooldownDays" type="number" min="1" max="365" /></label>
-              <label class="wide">予約時刻（1日の投稿数が0のときだけ使う・カンマ区切り・日本時間）<input id="scheduleTimes" placeholder="07:00,09:00,11:00" /></label>
-              <label class="toggle-row"><input id="autoPublishEnabled" type="checkbox" /> <span>予約投稿の自動送信をON（このサーバーが起動している間だけ動作）<span class="public-note">Threadsへ公開されます</span></span></label>
-              <p class="notice wide">新しい版が出ると自動で入れ替わります（6時間おきに確かめる。投稿・設定はそのまま）。</p>
+              <label class="toggle-row wide"><input id="autoPublishEnabled" type="checkbox" /> <span>承認して予約した投稿を、時刻になったら自動で出す<span class="sub-note">このパソコンが起動している間だけ動きます。承認待ちの投稿は出ません</span><span class="public-note">Threadsへ公開されます</span></span></label>
+              <label>1日に出す本数<span class="sub-note">「0」は、時刻を決めて出す形です（はじめての設定の「ふつう」はこの形）。1以上にすると、毎日ばらばらの時刻に出します</span><input id="postsPerDay" type="number" min="0" max="100" /></label>
+              <label>1日の上限<span class="sub-note">直近24時間の投稿がこの本数を超えるときは止めます。はじめは6本がおすすめです（1〜250）</span><input id="safetyDailyPostLimit" type="number" min="1" max="250" /></label>
             </div>
-            <p class="notice">自動送信をONにしても、送られるのは「予約済み」の投稿だけです。承認待ちの投稿は送られません。</p>
-            <p class="notice" id="dataDirNote"></p>
-            <h4>コメント対応の自動化<span class="sub-note">（サーバー起動中に裏で動く）</span></h4>
-            <div class="form-grid">
-              <label class="toggle-row"><input id="autoFetchRepliesEnabled" type="checkbox" /> 新着コメントを自動で取り込む</label>
-              <label>取り込み間隔（分）<input id="autoFetchRepliesMinutes" type="number" min="1" max="60" /></label>
-              <label class="toggle-row"><input id="autoReplyEnabled" type="checkbox" /> <span>AIが判定して自動で返信する（クレーム・営業・個人情報・金銭・意味不明・事実確認が要る質問は「要確認」に残す）<span class="public-note">Threadsへ公開されます</span></span></label>
-              <label>返信の間隔（秒）<input id="autoReplyIntervalSec" type="number" min="5" max="600" /></label>
-              <label>1日の返信上限（件）<input id="autoReplyDailyCap" type="number" min="1" max="1000" /></label>
-              <label class="toggle-row"><input id="autoInsightsEnabled" type="checkbox" /> インサイトを1日1回自動で取り込む</label>
-              <label class="toggle-row"><input id="autoDeleteLowLikesEnabled" type="checkbox" /> <span>反応の少ない投稿を、Threadsから自動で削除する。<span id="autoDeleteRuleText"></span>（取り消せません。削除には、連携し直して「投稿の削除」の権限を付ける必要があります）</span></label>
-              <label>自動削除の対象にする「いいね」の数（この数以下）<input id="autoDeleteMaxLikes" type="number" min="0" max="1000" /></label>
-              <label>自動削除の対象にする「コメント」の数（この数以下）<input id="autoDeleteMaxReplies" type="number" min="0" max="1000" /></label>
-            </div>
-            <p class="notice">自動返信がOFFのときも、コメント返信タブの「AIでまとめて下書き」で10件ずつ判定と下書きだけ作れます。送信は「この内容で返信する」を押したときだけです。ONにすると、AIが「返信する」と判定したものは間隔と上限の範囲で自動送信され、一覧に「自動返信」と表示されます。相手をユーザー名で呼ぶ書き方はしません。</p>
+            <details class="details">
+              <summary>出す時刻を細かく決める（ふだんは変えなくて大丈夫です）</summary>
+              <div class="form-grid">
+                <label>出し始める時刻<span class="sub-note">日本時間の何時から（0〜23）</span><input id="scheduleFromHour" type="number" min="0" max="23" /></label>
+                <label>出し終える時刻<span class="sub-note">日本時間の何時まで（1〜24。出し始めより後）</span><input id="scheduleToHour" type="number" min="1" max="24" /></label>
+                <label class="wide">決まった時刻<span class="sub-note">「1日に出す本数」が0のときだけ使います。カンマで区切ります（日本時間）</span><input id="scheduleTimes" placeholder="07:00,09:00,12:00,15:00,18:00,21:00" /></label>
+              </div>
+            </details>
+            <details class="details">
+              <summary>本数を増やすときの目安</summary>
+              <p class="hint">はじめは1日6本です。上限より多く予約すると、超えた分はいったん止まり、直近24時間の本数が減ってから出し直すので、予定の時刻より遅れます。1日30本は、迷惑な投稿とみなされて制限を受けやすい数なので、この数にしないでください。フォロワーが増え、コメントなどの反応が安定して続くようになってから、少しずつ増やします（例: 6本を8本にして1週間様子を見る。そのときは1日の上限も同じ数に上げます）。制限の警告が出たら、すぐ前の数に戻します。30本という数は提供元の経験にもとづく目安で、Threads が基準を公開しているわけではありません。</p>
+            </details>
           </div>
 
-          <div class="panel" id="safetySettingsPanel">
-            <div class="panel-head"><h3>7. 出す前の安全確認の数値</h3></div>
-            <p class="hint">Threads は凍結の基準を公開していません。ここの数値はすべて暫定の目安です。小さくするほど早めに止まり、大きくするほど止まりにくくなります。ただし公式の上限（投稿は24時間で250件、返信は1,000件）より大きくはできません。ONとOFFは、概要の安全確認の欄で切り替えます。</p>
+          <div class="panel" data-sec="pace">
+            <div class="panel-head"><h3>よく読まれた投稿を、もう一度活かす（任意）</h3></div>
+            <p class="hint">はじめは使わなくて大丈夫です。慣れて、投稿が増えてから開いて選んでください。</p>
+            <details class="details" id="advancedReuse">
+              <summary>くわしい設定を開く（もう一度出す・リポスト）</summary>
             <div class="form-grid">
-              <label>1日の投稿の上限（既定6本・1〜250）。直近24時間の投稿がこの本数を超えるなら止めます。多くするほど止められやすくなる目安です<input id="safetyDailyPostLimit" type="number" min="1" max="250" /></label>
-              <label>予約の最小間隔（分・0〜240）。直前の投稿とこの分数より近い予約は、後ろへずらして送ります。宣伝の予約の時刻もこの間隔を空けて決めます<input id="safetyMinIntervalMinutes" type="number" min="0" max="240" /></label>
-              <label>自分の過去投稿と似ていて止める一致率（%・1〜100）。直近500件と比べて、これ以上似ていたら止めます<input id="safetySimilarBlockPct" type="number" min="1" max="100" /></label>
-              <label>似ていて注意する一致率（%・1〜100）。これ以上似ていたら、止めずに注意だけ出します。止める一致率より小さくします<input id="safetySimilarWarnPct" type="number" min="1" max="100" /></label>
-              <label>24時間の公開数の上限（件・1〜250）。公式の250件の手前で止めます。OFFでも効きます<input id="safetyMaxPostsPer24h" type="number" min="1" max="250" /></label>
-              <label>急に増えたと見る倍率（1〜10・小数第1位まで。例: 1.5）。直近24時間が、その前の24時間のこの倍を超えたら注意を出します<input id="safetySurgeRatio" type="number" min="1" max="10" step="0.1" /></label>
-              <label>リンク入りの本数（直近10本中・1〜10）。URL入りの投稿がこの本数以上なら注意を出します<input id="safetyLinkWarnCount" type="number" min="1" max="10" /></label>
-              <label>自動返信が似ていて止める一致率（%・1〜100）。直近20件の返信とこれ以上似ていたら止めます<input id="safetyReplySimilarPct" type="number" min="1" max="100" /></label>
-              <label>24時間の返信数の上限（件・1〜1000）。公式の1,000件の手前で止めます。OFFでも効きます<input id="safetyReplyMaxPer24h" type="number" min="1" max="1000" /></label>
-              <label class="wide">追加の禁止語（改行かカンマで区切る・2文字以上の語を100語まで）。ここに書いた語が入った投稿は止めます。1文字の語は、ほとんどの投稿に入ってしまうので入れられません。もとから入っている語に足されます。例（ペット）: お譲りします, 里親募集, 生体販売<textarea id="safetyBannedWords" rows="3" placeholder="お譲りします, 里親募集, 生体販売"></textarea></label>
+              <label class="toggle-row wide"><input id="rebuzzEnabled" type="checkbox" /> <span>よく読まれた投稿を、同じ文面でもう一度出す<span class="sub-note">閲覧の多かった投稿を毎日自動で予約します。上の自動で出す設定がONなら、そのまま公開されます</span><span class="public-note">Threadsへ公開されます</span></span></label>
+              <label>1日の本数<span class="sub-note">0〜50。出し始め〜出し終えの時刻に散らします</span><input id="rebuzzPerDay" type="number" min="0" max="50" /></label>
+              <label>対象にする閲覧数<span class="sub-note">この数以上読まれた投稿だけ</span><input id="rebuzzMinViews" type="number" min="0" max="1000000" /></label>
+              <label>同じ投稿をもう一度出すまで空ける日数<span class="sub-note">1〜365</span><input id="rebuzzCooldownDays" type="number" min="1" max="365" /></label>
+              <label class="toggle-row wide"><input id="repostEnabled" type="checkbox" /> <span>自分の投稿を自動でリポストする<span class="sub-note">閲覧の多い自分の投稿を、Threads のリポスト機能で1日に決めた回数まで行います。取り消しは Threads 側で行います</span><span class="public-note">Threadsへ公開されます</span></span></label>
+              <label>1日のリポストの回数<span class="sub-note">0〜50</span><input id="repostPerDay" type="number" min="0" max="50" /></label>
+              <label>リポストの対象にする閲覧数<input id="repostMinViews" type="number" min="0" max="1000000" /></label>
+              <label>同じ投稿をリポストするまで空ける日数<span class="sub-note">1〜365</span><input id="repostCooldownDays" type="number" min="1" max="365" /></label>
             </div>
-            <p class="notice">空欄のまま、または範囲の外の数字を入れて保存すると、保存が止まります。注意する一致率が止める一致率と同じか大きいときも止まります。直してからもう一度保存してください。</p>
+            </details>
+          </div>
+          <div class="panel" data-sec="replies">
+            <div class="panel-head"><h3>コメント対応</h3></div>
+            <div class="form-grid">
+              <label class="toggle-row wide"><input id="autoFetchRepliesEnabled" type="checkbox" /> 新しいコメントを自動で取り込む</label>
+              <label>取り込む間隔（分）<span class="sub-note">1〜60</span><input id="autoFetchRepliesMinutes" type="number" min="1" max="60" /></label>
+              <label class="toggle-row wide"><input id="autoReplyEnabled" type="checkbox" /> <span>AIが判断して自動で返信する<span class="sub-note">クレーム・営業・個人情報・お金の話・意味の分からないもの・事実の確認が要る質問は返信せず「要確認」に残します</span><span class="public-note">Threadsへ公開されます</span></span></label>
+              <label>返信と返信の間隔（秒）<span class="sub-note">5〜600</span><input id="autoReplyIntervalSec" type="number" min="5" max="600" /></label>
+              <label>1日の返信の上限（件）<span class="sub-note">1〜1000</span><input id="autoReplyDailyCap" type="number" min="1" max="1000" /></label>
+            </div>
+            <p class="hint">自動返信がOFFのときも、「コメント返信」の「AIでまとめて下書き」で10件ずつ下書きだけ作れます。送るのは「この内容で返信する」を押したときだけです。ONにすると、AIが「返信する」と判断したものは、間隔と上限の範囲で自動で送られ、一覧に「自動返信」と出ます。相手をユーザー名で呼ぶ書き方はしません。</p>
+          </div>
+
+          <div class="panel" data-sec="safety">
+            <div class="panel-head"><h3>反応の少ない投稿を消す（任意）</h3></div>
+            <div class="form-grid">
+              <label class="toggle-row wide"><input id="autoDeleteLowLikesEnabled" type="checkbox" /> <span>反応の少ない投稿を、Threads から自動で消す<span class="sub-note"><span id="autoDeleteRuleText"></span>消した投稿は戻せません。使うには、連携し直して「投稿の削除」の許可を付ける必要があります</span></span></label>
+              <label>「いいね」がこの数以下<input id="autoDeleteMaxLikes" type="number" min="0" max="1000" /></label>
+              <label>「コメント」がこの数以下<input id="autoDeleteMaxReplies" type="number" min="0" max="1000" /></label>
+            </div>
+          </div>
+
+          <div class="panel" id="safetySettingsPanel" data-sec="safety">
+            <div class="panel-head"><h3>出す前の安全確認の数値</h3></div>
+            <p class="hint">Threads は凍結の基準を公開していないので、ここの数値はすべて目安です。小さくするほど早めに止まります。ふだんは変えなくて大丈夫です。安全確認のON・OFFは「概要」の「出す前の安全確認」で切り替えます。1日の上限は「投稿のペース」にあります。</p>
+            <div class="form-grid">
+              <label>投稿と投稿の最小の間隔（分）<span class="sub-note">直前の投稿とこれより近い予約は後ろへずらします（0〜240）</span><input id="safetyMinIntervalMinutes" type="number" min="0" max="240" /></label>
+              <label>24時間の投稿の上限（件）<span class="sub-note">Threads の上限250件の手前で止めます。安全確認がOFFでも効きます（1〜250）</span><input id="safetyMaxPostsPer24h" type="number" min="1" max="250" /></label>
+              <label>過去の投稿と似ていて止める割合（%）<span class="sub-note">直近500件とこれ以上似ていたら止めます（1〜100）</span><input id="safetySimilarBlockPct" type="number" min="1" max="100" /></label>
+              <label>似ていて注意を出す割合（%）<span class="sub-note">止める割合より小さくします（1〜100）</span><input id="safetySimilarWarnPct" type="number" min="1" max="100" /></label>
+              <label>急に増えたと見る倍率<span class="sub-note">直近24時間が、その前の24時間のこの倍を超えたら注意を出します（1〜10。例: 1.5）</span><input id="safetySurgeRatio" type="number" min="1" max="10" step="0.1" /></label>
+              <label>リンク入りの投稿の本数<span class="sub-note">直近10本のうちURL入りがこの本数以上なら注意を出します（1〜10）</span><input id="safetyLinkWarnCount" type="number" min="1" max="10" /></label>
+              <label>自動返信が似ていて止める割合（%）<span class="sub-note">直近20件の返信とこれ以上似ていたら止めます（1〜100）</span><input id="safetyReplySimilarPct" type="number" min="1" max="100" /></label>
+              <label>24時間の返信の上限（件）<span class="sub-note">Threads の上限1,000件の手前で止めます。安全確認がOFFでも効きます（1〜1000）</span><input id="safetyReplyMaxPer24h" type="number" min="1" max="1000" /></label>
+              <label class="wide">使わない言葉（追加）<span class="sub-note">改行かカンマで区切ります。2文字以上の言葉を100個まで。ここの言葉が入った投稿は止めます。例（ペット）: お譲りします, 里親募集, 生体販売</span><textarea id="safetyBannedWords" rows="3" placeholder="お譲りします, 里親募集, 生体販売"></textarea></label>
+            </div>
+          </div>
+
+          <div class="panel" data-sec="other">
+            <div class="panel-head"><h3>その他</h3></div>
+            <div class="form-grid">
+              <label class="toggle-row wide"><input id="autoInsightsEnabled" type="checkbox" /> 反応の数字（閲覧・いいね・返信）を1日1回自動で取り込む</label>
+              <label class="wide">この画面の合言葉<span class="sub-note">任意・8文字以上。同じパソコンのほかの人や、外からこの画面を開くときに求めます。空なら求めません</span><input id="accessKey" type="password" autocomplete="off" /></label>
+            </div>
+            <p class="hint">新しい版が出ると自動で入れ替わります（6時間おきに確かめます。投稿と設定はそのまま残ります）。</p>
+            <p class="hint" id="dataDirNote"></p>
           </div>
 
           <div class="sticky-actions">
             <span class="notice inline warn" id="settingsDirtyNote" hidden>保存していない変更があります</span>
             <span class="notice inline" id="settingsNotice"></span>
-            <button class="button" id="saveSettingsBtn">設定を保存</button>
+            <button class="button" id="saveSettingsBtn">変更を保存</button>
           </div>
         </section>
       </main>
@@ -502,6 +556,70 @@
           <button class="button" type="submit" id="savePostBtn">保存</button>
         </menu>
       </form>
+    </dialog>
+
+    <dialog id="setupWizard" class="wizard" aria-labelledby="wizTitle">
+      <div class="wizard-body">
+        <div class="wizard-head">
+          <p class="wizard-progress" id="wizProgress">1 / 4</p>
+          <button class="button text-button" type="button" id="wizCloseBtn">あとで続ける</button>
+        </div>
+        <ol class="wizard-steps" aria-hidden="true"><li data-wiz-dot="1"></li><li data-wiz-dot="2"></li><li data-wiz-dot="3"></li><li data-wiz-dot="4"></li></ol>
+
+        <section class="wizard-step" data-wiz-step="1">
+          <h3 id="wizTitle">届いた連携コードと許可キーを貼ります</h3>
+          <p class="hint">運営者から届いた「連携コード（TOPS1. で始まる1行）」と「許可キー」を、下の欄に貼ります。2行まとめて貼っても、1行ずつ貼っても大丈夫です。</p>
+          <textarea id="wizPaste" rows="4" autofocus autocomplete="off" spellcheck="false" placeholder="TOPS1.……&#10;（許可キー）"></textarea>
+          <div id="wizPasteResult" class="wizard-result" aria-live="polite"></div>
+          <div class="row-actions">
+            <button class="button" type="button" id="wizPasteBtn">読み取って保存する</button>
+            <button class="button secondary" type="button" id="wizLinkBtn" hidden>Threadsと連携する</button>
+          </div>
+          <p class="hint" id="wizLinkNote" hidden>別のタブに Threads の許可の画面が開きます。許可して「Threadsと連携しました」と出たら、この画面に戻って「次へ」を押します。「この接続ではプライバシーが保護されません」と出たら、「詳細設定」→「localhost にアクセスする」を押します。</p>
+        </section>
+
+        <section class="wizard-step" data-wiz-step="2" hidden>
+          <h3>文章を作るAIを確かめます</h3>
+          <p class="hint">このパソコンで使えるAIを調べて、短い文を1回作らせて確かめます。1〜3分かかることがあります。</p>
+          <div id="wizAiResult" class="wizard-result" aria-live="polite"></div>
+          <div class="row-actions">
+            <button class="button" type="button" id="wizAiBtn">調べて確かめる</button>
+          </div>
+        </section>
+
+        <section class="wizard-step" data-wiz-step="3" hidden>
+          <h3>あなたのことを教えてください</h3>
+          <p class="hint">ここに書いたことだけを使って、AIが投稿を書きます。あとから「設定」の「発信の内容」で直せます。</p>
+          <div class="row-actions" id="wizDraftRow" hidden>
+            <button class="button secondary" type="button" id="wizDraftBtn">過去の投稿から下書きを作る</button>
+            <span class="hint inline">作った下書きは、直してから保存します</span>
+          </div>
+          <div class="form-grid">
+            <label class="wide">名前・屋号<input id="wizBrand" placeholder="例: 自宅サロン はなみずき" /></label>
+            <label class="wide">誰に・何を届けているか<span class="sub-note">誰に向けて、何を、どんな経験から発信しているかを2〜5文で</span><textarea id="wizProfile" rows="4" placeholder="例: 50代の女性に向けて、自宅でできる温活を発信しています。冷えに悩んだ自分の経験から…"></textarea></label>
+            <label class="wide">書き方<select id="wizTone"><option value="">選んでください</option><option value="polite">ていねい（です・ます調・絵文字なし）</option><option value="friendly">親しみやすく（話しかける口調・絵文字は少し）</option><option value="custom">自分で書く</option></select></label>
+            <label class="wide">書き方のくわしい決まり<span class="sub-note">任意。使わない言葉・改行の入れ方など</span><textarea id="wizRules" rows="3"></textarea></label>
+          </div>
+          <div id="wizAboutResult" class="wizard-result" aria-live="polite"></div>
+        </section>
+
+        <section class="wizard-step" data-wiz-step="4" hidden>
+          <h3>投稿のペースを決めます</h3>
+          <div class="choice-list" role="radiogroup">
+            <label class="choice"><input type="radio" name="wizPace" value="6" /> <span><strong>1日6本（おすすめ）</strong><span class="sub-note">朝7時から夜9時までの決まった6つの時刻に出します</span></span></label>
+            <label class="choice"><input type="radio" name="wizPace" value="3" /> <span><strong>1日3本（ひかえめ）</strong><span class="sub-note">朝7時から夜9時の間に、毎日ばらばらの時刻で3本出します</span></span></label>
+            <label class="choice" id="wizPaceKeepRow" hidden><input type="radio" name="wizPace" value="keep" /> <span><strong>今の設定のまま</strong><span class="sub-note" id="wizPaceKeepNote"></span></span></label>
+          </div>
+          <label class="toggle-row choice-toggle"><input id="wizAutoPublish" type="checkbox" /> <span>承認して予約した投稿を、時刻になったら自動で出す<span class="sub-note">OFFのままなら、承認したあと自分で「今すぐ投稿」を押します。このパソコンが起動している間だけ動きます</span><span class="public-note">Threadsへ公開されます</span></span></label>
+          <div id="wizPaceResult" class="wizard-result" aria-live="polite"></div>
+        </section>
+
+        <div class="wizard-foot">
+          <button class="button secondary" type="button" id="wizBackBtn">戻る</button>
+          <span class="spacer"></span>
+          <button class="button" type="button" id="wizNextBtn">次へ</button>
+        </div>
+      </div>
     </dialog>
 
     <script src="/app.js"></script>

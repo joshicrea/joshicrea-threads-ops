@@ -440,7 +440,7 @@ async function main() {
   say("  1. Claude Code を完全に閉じる（Node.js を今回入れた場合は、Claude Code を動かしているターミナルやエディタごと閉じる）");
   say("  2. Claude Code を再度開く");
   say("  3. チャットに「はじめまして」と送るとセットアップが始まります");
-  say("  Muse を使う場合: 画面の設定「AIプロバイダ」で Muse を選んで保存し、Muse に指示書.md（~/.claude/threads-ops/app/指示書.md）を読ませてください。");
+  say("  Muse を使う場合: 画面の「設定」→「はじめに・連携」の「使うAI」で Muse を選んで「変更を保存」を押し、Muse に指示書.md（~/.claude/threads-ops/app/指示書.md）を読ませてください。");
   say("  Muse は本体（下の画面と同じアドレス）を、ヘッダ x-threads-ops: 1 と x-threads-caller: muse を付けて呼びます。手順は指示書.md の「Muse が読み手のとき」にあります。");
   say(`  画面: http://localhost:${PORT}`);
   say("");
