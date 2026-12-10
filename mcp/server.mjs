@@ -147,7 +147,7 @@ function nextStep(s, tokenExpired) {
   const hosted = Boolean(st.threadsOAuthExchangeUrl);
   const local = Boolean(st.threadsAppId);
   const review = s.posts.filter((p) => p.status === "review").length;
-  if (!hosted && !local) return `連携コードが未入力です。画面（http://localhost:${PORT}）の設定タブ「2. Threads連携」の連携コード欄に、提供元から届いた TOPS1. で始まるコードを貼って保存してください。チャットには貼らないでください。`;
+  if (!hosted && !local) return `連携コードが未入力です。画面（http://localhost:${PORT}）の設定「はじめに・連携」の「連携コード」欄に、提供元から届いた TOPS1. で始まるコードを貼って保存してください。チャットには貼らないでください。`;
   if (hosted && (!st.threadsOAuthClientToken || !st.expectedThreadsUsername)) return "連携コードの中身が足りません。提供元から届いた連携コードを、画面の設定タブにもう一度そのまま貼って保存してください。";
   if (!st.threadsAccessToken) return "Threads と連携します。threads_auth_url で連携用のページを開き、Threads の画面で許可してください（先に Threads アプリで、届いたテスター招待を承認しておく）。";
   if (tokenExpired) return "Threads の連携が期限切れです。threads_auth_url でもう一度連携してください。";

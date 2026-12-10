@@ -52,7 +52,7 @@ const VIEW_DESC = {
   queue: "投稿案を確かめて、承認・予約します。対応が要るものから並びます。",
   replies: "届いたコメントを取り込み、返信を下書きしてから送ります。",
   analysis: "公開した投稿の反応を集計して、次の投稿の改善につなげます。",
-  settings: "AI・Threads連携・発信者の情報・自動で動かす処理を決めます。"
+  settings: "上の区分を押して切り替えます。直したら、いちばん下の「変更を保存」を押します。初めての方は「はじめての設定」から。"
 };
 
 const VIEW_TITLES = {
@@ -161,8 +161,8 @@ async function api(path, options = {}) {
   if (res.status === 401 && data.detail === "access-key" && !options.noRetry) {
     if (!askingAccessKey) {
       askingAccessKey = (async () => {
-        const entered = window.prompt("この画面にはアクセスキーが設定されています。設定したアクセスキーを入力してください。");
-        if (entered === null) throw new Error("アクセスキーが未入力のため、操作を中止しました。");
+        const entered = window.prompt("この画面には合言葉が設定されています。「設定」→「その他」で決めた「この画面の合言葉」を入力してください。");
+        if (entered === null) throw new Error("合言葉が未入力のため、操作を中止しました。");
         setAccessKey(entered.trim());
       })().finally(() => { askingAccessKey = null; });
     }
@@ -323,14 +323,14 @@ function renderDashboard() {
       : state.settings.lastAiCheckProvider === provider;
   const threadsReady = Boolean(state.settings.threadsAccessToken) && !threadsTokenExpired();
   const steps = [
-    { done: aiReady, title: "AIが使えるか確かめる", note: aiReady ? "済み" : provider === "gemini" ? "Gemini APIキーを設定する（または AIプロバイダを Claude Code に切り替える）" : provider === "muse" ? "Muse 側で「15分ごとに、このツールへ定期の連絡を送る」予定を入れると済みになります（最後の連絡から60分以内）。設定の「接続テスト」でも確かめられます" : `${provider === "codex" ? "Codex" : "Claude Code"} が使える状態か、設定の「接続テスト」で1回確認する`, goto: "settings" },
-    { done: threadsReady, title: "Threadsと連携する", note: threadsReady ? "済み" : threadsTokenExpired() ? "Threadsの連携が期限切れです。設定で「Threadsと連携する」をもう一度押す" : "投稿・コメント取得・インサイトに必要です", goto: "settings", focus: "threadsLinkCode" },
-    { done: state.posts.length > 0, title: "最初の投稿案を作る", note: state.posts.length ? "済み" : "リサーチで参考投稿を集め、投稿生成で最初の投稿案を作る", goto: "research" }
+    { done: threadsReady, title: "届いた連携コードと許可キーを貼って、Threadsと連携する", note: threadsReady ? "済み" : threadsTokenExpired() ? "Threadsの連携が期限切れです。「Threadsと連携する」をもう一度押します" : "運営者から届いた連携コードと許可キーを貼ります", goto: "settings", wizard: "1" },
+    { done: aiReady, title: "文章を作るAIを確かめる", note: aiReady ? "済み" : provider === "gemini" ? "このパソコンで使えるAIを調べて、1回試します" : provider === "muse" ? "Muse 側で「15分ごとに、このツールへ定期の連絡を送る」予定を入れると済みになります（最後の連絡から60分以内）" : `${provider === "codex" ? "Codex" : "Claude Code"} で短い文を1回作らせて確かめます`, goto: "settings", wizard: "2" },
+    { done: state.posts.length > 0, title: "最初の投稿案を作る", note: state.posts.length ? "済み" : "「投稿生成」で最初の投稿案を作ります。承認するまで外には出ません", goto: "generate" }
   ];
   const showSteps = steps.some((s) => !s.done);
   $("#setupSteps").hidden = !showSteps;
   $("#setupSteps").innerHTML = showSteps ? steps.map((s, i) => `
-    <li><button class="setup-step ${s.done ? "done" : ""}" type="button" data-goto="${s.goto}"${s.focus && !s.done ? ` data-focus="${s.focus}"` : ""}>
+    <li><button class="setup-step ${s.done ? "done" : ""}" type="button" data-goto="${s.goto}"${s.wizard && !s.done ? ` data-wizard="${s.wizard}"` : ""}>
       <span class="step-num">${s.done ? "済" : i + 1}</span>
       <span class="step-body"><strong>${s.title}</strong><span>${escapeHtml(s.note)}</span></span>
       ${s.done ? "" : `<span class="todo-open">開く</span>`}
@@ -340,7 +340,7 @@ function renderDashboard() {
   // （未設定・期限切れは上の手順の欄に出るので、ここには入れない）
   const todos = [];
   const lic = state.license || {};
-  if (state.settings.providerMigratedFrom) todos.push({ text: "以前の AIプロバイダ（Claude API など）は選べなくなったため、Claude Code に切り替えました。Claude Code がこの PC に入っていない場合は、設定で Muse・Codex CLI・Gemini API から選び直してください", goto: "settings", focus: "aiProvider", tone: "warn" });
+  if (state.settings.providerMigratedFrom) todos.push({ text: "以前の「文章を作るAI」（Claude API など）は選べなくなったため、Claude Code に切り替えました。Claude Code がこのパソコンに入っていない場合は、設定の「はじめに・連携」で選び直してください", goto: "settings", focus: "aiProvider", tone: "warn" });
   if (state.museSupply?.warning) todos.push({ text: state.museSupply.message, goto: "settings", focus: "aiProvider", tone: "danger" });
   // 文章を作る AI のログイン切れ・利用枠切れ(本体が最後の失敗を覚えている。次に成功すると消える)
   if (state.aiAccountProblem) todos.push({ text: state.aiAccountProblem.message, goto: "settings", focus: "aiProvider", tone: "danger" });
@@ -358,7 +358,7 @@ function renderDashboard() {
   if (countStatus("scheduled") && !state.settings.autoPublishEnabled) todos.push({ text: `予約済みの投稿がありますが自動送信がOFFです。設定でONにするか、手動で投稿する${overdue ? "。ONにすると、過ぎた投稿もすぐ送られます。先に内容を確認してください" : ""}`, goto: "settings", focus: "autoPublishEnabled", tone: overdue ? "warn" : "" });
   if (openReplies().length) todos.push({ count: openReplies().length, text: `未返信のコメントが${openReplies().length}件あります`, goto: "replies" });
   const published = countStatus("published");
-  if (published >= 3 && !state.suggestions.length) todos.push({ text: "公開済み投稿が溜まってきました。インサイトを取得して改善提案を出す", goto: "analysis" });
+  if (published >= 3 && !state.suggestions.length) todos.push({ text: "公開した投稿がたまってきました。反応の数字を集めて、改善の提案を出す", goto: "analysis" });
   $("#todoList").innerHTML = todos.length
     ? todos.map((t) => `<button class="todo-item ${t.tone ? `t-${t.tone}` : ""}" type="button" data-goto="${t.goto}" ${t.filter ? `data-filter="${t.filter}"` : ""}${t.focus ? ` data-focus="${t.focus}"` : ""}><span class="todo-count">${t.count ?? ""}</span><span class="todo-text">${escapeHtml(t.text)}</span><span class="todo-open">開く</span></button>`).join("")
     : showSteps ? "" : `<p class="empty">今すぐやることはありません。</p>`;
@@ -677,14 +677,14 @@ function renderQueue() {
         ${post.theme ? `<span class="post-meta">テーマ: ${escapeHtml(post.theme)}</span>` : ""}
         ${post.campaignId ? `<span class="post-meta">宣伝の期間 ${escapeHtml(shortDay(post.campaignStartDate))}〜${escapeHtml(shortDay(post.campaignEndDate))}</span>` : ""}
       </div>
-      ${needsAck(post) ? `<div class="warn-box">この投稿は、最初に表示したあとで内容が変わったか、新しく追加されました。下の内容を読んでから「内容を確認した」を押すと、承認できます。<button type="button" class="btn small" data-action="ack" data-id="${escapeHtml(post.id)}">内容を確認した</button></div>` : ""}
+      ${needsAck(post) ? `<div class="warn-box">本文を読んでから「内容を確認した」を押すと、承認できます（新しく作られた投稿や、表示のあとで書き換わった投稿は、読まずに外へ出ないよう、この確認を挟みます。何かが壊れたわけではありません）。<button type="button" class="btn small" data-action="ack" data-id="${escapeHtml(post.id)}">内容を確認した</button></div>` : ""}
       <div class="post-text ${["published", "rejected"].includes(post.status) ? "clamp" : ""}">${nl2br(post.text)}</div>
       ${post.treeText && !["published", "rejected"].includes(post.status) ? `<div class="post-text"><strong>続き（ツリー・公開の2分後に自分の投稿へ返信で出ます）</strong><br>${nl2br(post.treeText)}</div>` : ""}
       ${!["published", "rejected"].includes(post.status) && (post.mediaUrl || post.altText || post.topicTag) ? `<div class="post-meta">${post.mediaUrl ? `添付: ${escapeHtml(post.mediaUrl)} ` : ""}${post.altText ? `代替テキスト: ${escapeHtml(post.altText)} ` : ""}${post.topicTag ? `トピックタグ: ${escapeHtml(post.topicTag)}` : ""}</div>` : ""}
       ${post.copyOverlapWarning ? `<div class="error-box">参考投稿との一致率が${post.copyOverlapWarning.ratio}%あります（「${escapeHtml(post.copyOverlapWarning.sourceSnippet)}...」と近い）。承認は本文を見直すか、内容を確認したうえで進めてください。</div>` : ""}
       ${post.styleWarnings && post.styleWarnings.length ? `<div class="warn-box">文章の目安: ${post.styleWarnings.map((w) => escapeHtml(friendlyStyleWarning(w))).join(" / ")}。そのまま出せます</div>` : ""}
       ${["published", "rejected"].includes(post.status) ? "" : safetyBlockHtml(post, "post")}
-      ${post.error && !(post.safety?.level === "blocked" && /安全確認/.test(post.error)) ? errorBoxHtml(post.error) : ""}
+      ${post.error && !(post.safety?.level === "blocked" && /安全確認/.test(post.error)) ? errorBoxHtml(post.error, "post", post) : ""}
       ${post.rejectReason ? `<div class="notice">却下理由: ${escapeHtml(post.rejectReason)}</div>` : ""}
       ${actions.length ? `<div class="post-row-actions">${normal.join("")}${retryNote}${risky.length ? `<span class="spacer"></span><span class="risky-actions">${publishNote}${risky.join("")}</span>` : ""}</div>` : ""}
     </article>`;
@@ -693,17 +693,25 @@ function renderQueue() {
 }
 
 // 通信エラーの記号を日本語の一言に。元の文字は消さずに小さく残す（原因を調べるときに要る）
+// [見分ける文字, 原因の一言, 次にやること（投稿）]。上から順に当てる。送る前に止めたものを先に見る
 const ERROR_HINTS = [
-  [/ENOTFOUND|EAI_AGAIN/, "インターネットに接続できませんでした"],
-  [/ERR_TLS|CERT_/, "通信の安全確認に失敗しました（Wi-Fiやセキュリティソフトが原因のことがあります）"],
-  [/ETIMEDOUT|UND_ERR_CONNECT_TIMEOUT|TimeoutError|ECONNRESET|ECONNREFUSED|fetch failed/, "Threadsに届きませんでした（通信が途中で切れたか、時間がかかりすぎました）"],
-  [/UNSPECIFIED/, "原因の分からない失敗です（Threads側）"]
+  [/結果: unknown|公開結果が未確認/, "Threadsに出たかどうか、確かめられていません", "Threadsの自分のページで、この投稿が出ているかを見てください。出ていれば「却下」で片付けます。出ていなければ「承認し直す」を押します（送る前に、同じ本文が出ていないかをもう一度確かめます）。"],
+  [/段階: content_gate/, "送る前の確かめで止めました（Threadsにはまだ出ていません）", "「承認し直す」を押し、予約し直すか「今すぐ投稿」を押します。同じエラーが続くときは、概要の下の「ログ」で理由を確かめます。"],
+  [/ENOTFOUND|EAI_AGAIN|dns_error/, "インターネットに接続できませんでした", "パソコンがインターネットにつながっているかを確かめてから、「承認し直す」を押して予約し直します。"],
+  [/ERR_TLS|CERT_|tls_validation/, "通信の安全確認に失敗しました（Wi-Fiやセキュリティソフトが原因のことがあります）", "別のWi-Fiにつなぐか、パソコンを再起動してから、「承認し直す」を押して予約し直します。"],
+  [/ETIMEDOUT|UND_ERR_CONNECT_TIMEOUT|TimeoutError|ECONNRESET|ECONNREFUSED|fetch failed|network_timeout|network_error/, "Threadsに届きませんでした（通信が途中で切れたか、時間がかかりすぎました）", "少し時間をおいて、「承認し直す」を押して予約し直します。"],
+  [/UNSPECIFIED|server_error/, "Threads側の一時的な失敗です", "少し時間をおいて、「承認し直す」を押して予約し直します。"]
 ];
-function errorBoxHtml(error) {
+function errorBoxHtml(error, kind = "post", item = null) {
   const hit = ERROR_HINTS.find(([re]) => re.test(String(error)));
-  return hit
-    ? `<div class="error-box"><span class="error-lead">${escapeHtml(hit[1])}</span><span class="error-raw">${escapeHtml(error)}</span></div>`
-    : `<div class="error-box">${escapeHtml(error)}</div>`;
+  if (!hit) return `<div class="error-box">${escapeHtml(error)}</div>`;
+  let next = kind === "reply" ? "少し時間をおいて、この返信をもう一度送ります（送る前に、同じ返信が付いていないかを確かめます）。" : hit[2];
+  if (kind === "post" && item?.sendUncertainAt) {
+    next = "Threadsに出たかどうかを自動で照合しています。最長24時間で結果が出ます。それまでは何も押さずに待ちます。";
+  } else if (kind === "post" && item?.status === "scheduled" && (item.retryAfter || /再試行します/.test(String(error)))) {
+    next = "このあと自動で送り直します。操作は要りません。";
+  }
+  return `<div class="error-box"><span class="error-lead">${escapeHtml(hit[1])}</span><span class="error-next">次にやること: ${escapeHtml(next)}</span><span class="error-raw">${escapeHtml(error)}</span></div>`;
 }
 // ---------------------------------------------------------------------------
 // 出す前の安全確認（アカバン防止ガード）の表示。止めた理由・注意・「理由を確認して出す」・要約・守備範囲
@@ -878,7 +886,7 @@ async function transition(id, action, button) {
   const post = state.posts.find((item) => item.id === id);
   if (!post) return;
   if ((action === "approve" || action === "schedule") && needsAck(post)) {
-    toast("この投稿は、最初に表示したあとで内容が変わったか、新しく追加されました。内容を読んで「内容を確認した」を押してから承認してください。", "error", 8000);
+    toast("先に本文を読んで「内容を確認した」を押してから、承認してください（新しく作られた投稿や、表示のあとで書き換わった投稿に出る確認です）。", "error", 8000);
     return;
   }
   let scheduledAt;
@@ -1025,7 +1033,7 @@ function renderRepliesList() {
           ${reply.status === "held" ? `<div class="notice inline">要確認: ${escapeHtml(reply.holdReason || "")}。内容を見て、返信するなら文を直して「この内容で返信する」、しないなら「対応しない」</div>` : ""}
           ${safetyBlockHtml(reply, "reply")}
           <textarea class="reply-input" data-reply-input="${reply.id}" rows="3" placeholder="返信文（「AIで下書き」を押すか、直接入力）">${escapeHtml(reply.responseText || "")}</textarea>
-          ${reply.error && !(reply.safety?.level === "blocked" && /安全確認/.test(reply.error)) ? errorBoxHtml(reply.error) : ""}
+          ${reply.error && !(reply.safety?.level === "blocked" && /安全確認/.test(reply.error)) ? errorBoxHtml(reply.error, "reply") : ""}
           <div class="row-actions">
             <button class="small-button primary" data-reply-action="send" data-id="${reply.id}" type="button">この内容で返信する</button>
             <span class="public-note">Threadsへ公開されます</span>
@@ -1273,6 +1281,11 @@ function renderSettings() {
   renderAutoDeleteRule();
   $("#themeRows").innerHTML = (s.themes || []).map((t) => themeRowHtml(t)).join("") || `<p class="empty" data-empty>まだ登録していません。</p>`;
   $("#campaignRows").innerHTML = (s.campaigns || []).map((c, i) => campaignRowHtml(c, i)).join("") || `<p class="empty" data-empty>まだ登録していません。</p>`;
+  settingsBaseline = collectSettings();
+  clearFieldErrors();
+  $$(".settings-tab.dirty").forEach((tab) => tab.classList.remove("dirty"));
+  showSettingsSection(settingsSection);
+  renderPaceSummary();
 }
 
 // ---------------------------------------------------------------------------
@@ -1393,6 +1406,11 @@ function updateThreadsAuthHint() {
   $("#threadsAuthHint").hidden = prepared || Boolean($("#threadsLinkCode").value.trim());
 }
 
+// この PC の https が要るのは、連携の戻り先（Redirect URI）がこの PC（localhost・127.0.0.1）を指しているときだけ。
+// 既定の戻り先は提供元の中継なので、openssl が無くて https が起動しなくても、連携にも日々の操作にも影響しない
+function localHttpsNeeded(s) {
+  return /^https:\/\/(localhost|127\.0\.0\.1)(:|\/|$)/i.test(String(s.threadsRedirectUri || ""));
+}
 // 設定タブのうち、入力欄ではない表示（接続状態・注記）だけを更新する。未保存編集があっても呼んでよい
 function renderSettingsStatus() {
   const s = state.settings;
@@ -1404,7 +1422,7 @@ function renderSettingsStatus() {
         ? `<div class="post-meta">${s.threadsUsername ? `@${escapeHtml(s.threadsUsername)} / ` : ""}ユーザーID: ${escapeHtml(s.threadsUserId || "")}</div>`
         : `<div class="post-meta">前回連携したアカウント: ${s.threadsUsername ? `@${escapeHtml(s.threadsUsername)}` : `ユーザーID ${escapeHtml(s.threadsUserId || "")}`}<span class="nowrap">（今は未連携）</span></div>`
       : "")
-    + (state.https?.enabled || state.https?.disabled ? "" : `<div class="error-box">認可コールバック用の https が起動していません: ${escapeHtml(state.https?.reason || "")}</div>`)
+    + (state.https?.enabled || state.https?.disabled || !localHttpsNeeded(s) ? "" : `<div class="error-box">この PC の https が起動していません。連携の戻り先がこの PC を指しているため、このままでは連携できません: ${escapeHtml(state.https?.reason || "")}</div>`)
     + (state.publicOrigin ? `<div class="post-meta">公開URL: ${escapeHtml(state.publicOrigin)}（サーバー運用）</div>` : "");
   $("#settingsDirtyNote").hidden = !settingsDirty;
   $("#appVersion").textContent = state.version ? `v${state.version}` : "";
@@ -1483,6 +1501,7 @@ function collectSettings() {
 const museSelectWarning = () => `このツールは文章を作らなくなります。あなたの AI が投稿の下書きを足し続ける設定(供給キット)が必要です。\n\n供給キットは、このパソコンの ${state.museKitPath || "このツールのフォルダの skills/threads-muse-supply/SKILL.md"} にあります。あなたの AI にこのファイルを読ませてください。保存したあと、Muse からの接続が「接続あり」になるまで、設定の接続表示で確かめてください。\n\nMuse を選んで保存しますか。`;
 
 async function saveSettings(button) {
+  if (!validateSettingsFields()) return false;
   const enteredKey = $("#accessKey").value.trim();
   const wasOn = Boolean(state.settings.autoPublishEnabled);
   if ($("#autoPublishEnabled").checked && !wasOn) {
@@ -1495,8 +1514,16 @@ async function saveSettings(button) {
   if ($("#aiProvider").value === "muse" && state.settings.aiProvider !== "muse") {
     if (!confirm(museSelectWarning())) return false;
   }
+  const changes = changedSettings();
+  if (!Object.keys(changes).length) {
+    settingsDirty = false;
+    $("#settingsDirtyNote").hidden = true;
+    $$(".settings-tab.dirty").forEach((tab) => tab.classList.remove("dirty"));
+    toast("変えた項目はありません。");
+    return true;
+  }
   const result = await busy(button, "保存中", async () => {
-    await api("/api/settings", { method: "POST", body: collectSettings() });
+    await api("/api/settings", { method: "POST", body: changes });
     // 保存は旧キーで通す。通ったあとに、このブラウザが覚えるキーを新しい値へ切り替える
     if (enteredKey && !enteredKey.includes("*")) setAccessKey(enteredKey);
     if (!enteredKey) setAccessKey("");
@@ -1508,6 +1535,418 @@ async function saveSettings(button) {
     return true;
   });
   return Boolean(result);
+}
+
+// ---------------------------------------------------------------------------
+// 設定の区分（1度に1区分だけ見せる）と、変えた項目だけの保存
+// ---------------------------------------------------------------------------
+// 画面に描いた時点の値。保存はこれと違う項目だけを送る（送らない項目はサーバーで今の値のまま残る）。
+// 開いたあとにサーバー側で変わった値（連携の更新など）を、古い画面の値で上書きしないためでもある
+let settingsBaseline = null;
+let settingsSection = "basic";
+
+function changedSettings() {
+  const now = collectSettings();
+  if (!settingsBaseline) return now;
+  const out = {};
+  for (const [key, value] of Object.entries(now)) {
+    if (JSON.stringify(value) !== JSON.stringify(settingsBaseline[key])) out[key] = value;
+  }
+  return out;
+}
+
+function sectionOf(el) {
+  return el?.closest?.("[data-sec]")?.dataset.sec || "";
+}
+
+function showSettingsSection(name) {
+  if (!$(`.settings-tab[data-sec="${name}"]`)) name = "basic";
+  settingsSection = name;
+  $$(".settings-tab").forEach((tab) => {
+    const on = tab.dataset.sec === name;
+    tab.classList.toggle("active", on);
+    tab.setAttribute("aria-current", on ? "true" : "false");
+  });
+  $$("#settings .panel[data-sec]").forEach((panel) => { panel.hidden = panel.dataset.sec !== name; });
+}
+
+function markSectionDirty(el) {
+  const sec = sectionOf(el);
+  if (sec) $(`.settings-tab[data-sec="${sec}"]`)?.classList.add("dirty");
+}
+
+// 数字の欄は、保存の前に範囲を確かめて、外れた欄の横に赤字で出す（サーバーでも同じ範囲で止める）
+function clearFieldErrors() {
+  $$("#settings .field-error").forEach((el) => el.remove());
+  $$("#settings label.invalid").forEach((el) => el.classList.remove("invalid"));
+}
+function validateSettingsFields() {
+  clearFieldErrors();
+  const bad = $$('#settings input[type="number"]').filter((input) => !input.checkValidity() || input.value.trim() === "");
+  for (const input of bad) {
+    const label = input.closest("label");
+    if (!label) continue;
+    label.classList.add("invalid");
+    const min = input.getAttribute("min");
+    const max = input.getAttribute("max");
+    const note = document.createElement("span");
+    note.className = "field-error";
+    note.textContent = `${input.value.trim() === "" ? "空のままでは保存できません。" : "範囲の外です。"}${min !== null && max !== null ? `${min}〜${max}の数字を入れてください。` : ""}`;
+    label.append(note);
+  }
+  if (bad.length) {
+    showSettingsSection(sectionOf(bad[0]) || settingsSection);
+    bad[0].closest("label")?.scrollIntoView({ block: "center" });
+    bad[0].focus({ preventScroll: true });
+    toast(`${bad.length}か所の数字が範囲の外か空です。赤字の欄を直してから保存してください。`, "error", 0);
+    return false;
+  }
+  return true;
+}
+
+// 投稿のペースの区分の先頭に、今の設定を1行で出す（1日の本数と上限の関係が分かるように）
+function renderPaceSummary() {
+  const el = $("#paceSummary");
+  if (!el) return;
+  const perDay = Math.floor(Number($("#postsPerDay").value) || 0);
+  const times = $("#scheduleTimes").value.split(",").map((t) => t.trim()).filter((t) => /^\d{2}:\d{2}$/.test(t));
+  const planned = perDay >= 1 ? perDay : times.length;
+  const limit = Math.floor(Number($("#safetyDailyPostLimit").value) || 0);
+  const how = perDay >= 1 ? `${$("#scheduleFromHour").value}時〜${$("#scheduleToHour").value}時の間に、毎日ばらばらの時刻で` : `決まった時刻（${times.join("・") || "未設定"}）に`;
+  const auto = $("#autoPublishEnabled").checked ? "時刻になったら自動で出します" : "自動では出しません（承認したあと自分で出します）";
+  el.textContent = `今の設定: 1日${planned}本を${how}。${auto}。`;
+  el.classList.toggle("warn", limit > 0 && planned > limit);
+  if (limit > 0 && planned > limit) el.textContent += ` 1日の上限が${limit}本なので、${planned - limit}本は遅れて出ます。本数を減らすか、上限を上げてください。`;
+}
+
+// ---------------------------------------------------------------------------
+// はじめての設定（4段）。初めて開いたときだけ自動で開き、あとは設定の先頭か「今やること」から開く
+// ---------------------------------------------------------------------------
+const WIZARD_DONE_KEY = "threadsOpsWizardDone";
+let wizStep = 1;
+
+function wizResult(id, lines) {
+  // lines: [[種類(ok|warn|error|info), 文], ...]。文は必ず文字として入れる
+  const box = $(id);
+  box.replaceChildren(...lines.map(([kind, text]) => {
+    const p = document.createElement("p");
+    p.className = `wiz-line ${kind}`;
+    p.textContent = text;
+    return p;
+  }));
+}
+
+// 貼られた文から、連携コード（TOPS1. で始まる）と許可キー（48文字前後の英数字と - _）を取り出す。
+// 「連携コード:」のような説明が前に付いていても、値の部分だけを使う
+function linkCodeReadable(code) {
+  try {
+    const b = code.slice(6).replace(/-/g, "+").replace(/_/g, "/");
+    const bin = atob(b + "===".slice((b.length + 3) % 4));
+    const d = JSON.parse(new TextDecoder().decode(Uint8Array.from(bin, (ch) => ch.charCodeAt(0))));
+    return Boolean(d && d.u && d.t && d.h);
+  } catch { return false; }
+}
+function splitPastedCodes(text) {
+  const lines = String(text || "").split(/\r?\n/);
+  let code = "";
+  let key = "";
+  const used = new Set(); // 連携コードの続きとしてつないだ行（許可キーの候補から外す）
+  for (let i = 0; i < lines.length; i += 1) {
+    if (used.has(i)) continue;
+    const line = lines[i];
+    const c = line.match(/TOPS1\.[A-Za-z0-9_\-.=]+/);
+    if (c) {
+      if (!code) {
+        code = c[0];
+        // メールなどで折り返されて続きが次の行に回ったときだけつなぐ。つないで読める形になる場合に限る
+        // （読めないまま次の行の許可キーを飲み込まない）
+        if (!linkCodeReadable(code)) {
+          let joined = code;
+          const tried = [];
+          for (let j = i + 1; j < lines.length && /^[A-Za-z0-9_\-=]+$/.test(lines[j].trim()); j += 1) {
+            joined += lines[j].trim();
+            tried.push(j);
+            if (linkCodeReadable(joined)) { code = joined; tried.forEach((n) => used.add(n)); break; }
+          }
+        }
+      }
+      continue;
+    }
+    if (/:\/\/|@/.test(line)) continue; // URL やメールの行の長い英数字を許可キーと読み違えない
+    const k = line.match(/(?:^|[^A-Za-z0-9_-])([A-Za-z0-9_-]{40,64})(?![A-Za-z0-9_-])/);
+    if (k && !key) key = k[1];
+  }
+  return { code, key };
+}
+
+function threadsLinkPrepared() {
+  const s = state.settings;
+  return Boolean(s.threadsOAuthExchangeUrl && s.threadsOAuthClientToken && s.expectedThreadsUsername) || Boolean(s.threadsAppId);
+}
+
+function renderWizLink() {
+  const linked = Boolean(state.settings.threadsAccessToken) && !threadsTokenExpired();
+  $("#wizLinkBtn").hidden = !threadsLinkPrepared() || linked;
+  $("#wizNextBtn").classList.toggle("secondary", !linked);
+  if (linked) wizResult("#wizPasteResult", [["ok", `Threadsと連携できています（@${state.settings.threadsUsername || state.settings.expectedThreadsUsername || ""}）。「次へ」を押してください。`]]);
+}
+
+async function wizSavePasted() {
+  const { code, key } = splitPastedCodes($("#wizPaste").value);
+  if (!code && !key) {
+    wizResult("#wizPasteResult", [["error", "連携コード（TOPS1. で始まる1行）も許可キーも見つかりませんでした。届いたメッセージの文を、そのまま全部貼ってください。"]]);
+    return;
+  }
+  if (key && state.settings.licenseKey && !confirm("すでに入っている許可キーを、いま貼った値に入れ替えます。よろしいですか。")) {
+    wizResult("#wizPasteResult", [["info", "許可キーは入れ替えずにそのままにしました。"]]);
+    return;
+  }
+  const body = {};
+  if (code) body.threadsLinkCode = code;
+  if (key) body.licenseKey = key;
+  try {
+    await api("/api/settings", { method: "POST", body });
+  } catch (error) {
+    wizResult("#wizPasteResult", [["error", `保存できませんでした。${error.message}`], ["info", "届いたメッセージの文を、もう一度そのまま全部貼り直してください。それでも読めないときは、運営者に再発行を頼みます。連携はあとからでもできるので、「次へ」で先へ進んでかまいません（「設定」の「はじめに・連携」からいつでもやり直せます）。"]]);
+    return;
+  }
+  $("#wizPaste").value = "";
+  await loadState({ keepSettingsForm: settingsDirty });
+  const s = state.settings;
+  const lic = state.license || {};
+  const lines = [];
+  lines.push(code ? ["ok", `連携コード: 読み取れました（@${s.expectedThreadsUsername || "ユーザー名なし"} と連携します）`] : threadsLinkPrepared() ? ["info", "連携コード: 前に保存したものを使います"] : ["warn", "連携コード: まだです。TOPS1. で始まる1行も貼ってください"]);
+  lines.push(key ? (lic.allowed ? ["ok", "許可キー: 確かめられました"] : ["info", `許可キー: 保存しました。${lic.message || "確かめの結果は少しあとで「概要」に出ます"}`]) : s.licenseKey ? ["info", "許可キー: 前に保存したものを使います"] : ["warn", "許可キー: まだです。連携コードと一緒に届いた1行も貼ってください"]);
+  if (threadsLinkPrepared()) lines.push(["info", "続けて「Threadsと連携する」を押してください。"]);
+  wizResult("#wizPasteResult", lines);
+  renderWizLink();
+}
+
+async function wizOpenThreadsAuth(button) {
+  await busy(button, "準備中", async () => {
+    const result = await api("/api/threads-auth-url");
+    window.open(result.url, "_blank", "noopener,noreferrer");
+    $("#wizLinkNote").hidden = false;
+  });
+}
+
+const AI_LABEL = { "claude-code": "Claude Code", codex: "Codex", gemini: "Gemini", muse: "Muse" };
+async function wizCheckAi(button) {
+  await busy(button, "確かめています（最大3分）", async () => {
+    wizResult("#wizAiResult", [["info", "調べています。時間がかかるときは、待たずに「次へ」で進んでかまいません。結果は概要の「今やること」に出ます。"]]);
+    let d;
+    try { d = await api("/api/ai-detect"); } catch (error) { wizResult("#wizAiResult", [["error", error.message]]); return; }
+    if (!d.recommended) {
+      wizResult("#wizAiResult", [["error", "このパソコンで使える「文章を作るAI」が見つかりませんでした。"], ["info", "Claude Code（またはCodex）をこのパソコンに入れて、ログインしてください。デスクトップのアプリ版の Claude だけでは動きません。運営者から届いた導入の案内に沿って入れてから、「調べて確かめる」をもう一度押します。"]]);
+      return;
+    }
+    let switched = "";
+    if (d.recommended !== d.current) {
+      const from = AI_LABEL[d.current] || d.current || "未設定";
+      if (d.current && !confirm(`文章を作るAIを、今の「${from}」から「${AI_LABEL[d.recommended]}」に切り替えます。よろしいですか。`)) {
+        wizResult("#wizAiResult", [["info", `切り替えずに「${from}」のままにしました。設定の「基本」で選び直せます。`]]);
+        return;
+      }
+      await api("/api/settings", { method: "POST", body: { aiProvider: d.recommended } });
+      await loadState({ keepSettingsForm: settingsDirty });
+      switched = `「${from}」から「${AI_LABEL[d.recommended]}」に切り替えました。`;
+    }
+    if (d.recommended === "muse") {
+      wizResult("#wizAiResult", [["info", "文章は Muse が作る設定です。このツールは文章を作りません。Muse が定期の連絡を送ってくると「使えます」になります。「次へ」で進んでかまいません。"]]);
+      return;
+    }
+    wizResult("#wizAiResult", [["info", `${AI_LABEL[d.recommended]} で短い文を1回作らせています…`]]);
+    try {
+      const r = await api("/api/ai-check", { method: "POST" });
+      await loadState({ keepSettingsForm: settingsDirty });
+      wizResult("#wizAiResult", [["ok", `${switched}${AI_LABEL[r.provider] || r.provider} が使えます（${(r.ms / 1000).toFixed(0)}秒で「${r.greeting}」と返ってきました）。「次へ」を押してください。`]]);
+    } catch (error) {
+      wizResult("#wizAiResult", [["error", `${AI_LABEL[d.recommended]} を呼べませんでした。${error.message}`], ["info", "ログインが切れているときは、そのAIを一度開いてログインし直してから、もう一度押します。"]]);
+    }
+  });
+}
+
+const TONE_RULES = {
+  polite: "です・ます調で、やさしくていねいに書く。絵文字は使わない。",
+  friendly: "話しかけるような親しみやすい口調で書く。絵文字は1投稿に1つまで。"
+};
+function fillWizAbout() {
+  const s = state.settings;
+  if (!$("#wizBrand").value) $("#wizBrand").value = s.brandName || "";
+  if (!$("#wizProfile").value) $("#wizProfile").value = s.profile || "";
+  if (!$("#wizRules").value) $("#wizRules").value = s.writingRules || "";
+  $("#wizDraftRow").hidden = countStatus("published") < 3;
+}
+function applyTone(tone) {
+  const preset = TONE_RULES[tone];
+  if (!preset) return;
+  const current = $("#wizRules").value.trim();
+  const others = Object.values(TONE_RULES);
+  $("#wizRules").value = !current || others.includes(current) ? preset : current.includes(preset) ? current : `${preset}\n${current}`;
+}
+async function wizSaveAbout() {
+  const s = state.settings;
+  const body = {};
+  const brand = $("#wizBrand").value.trim();
+  const profile = $("#wizProfile").value.trim();
+  const rules = $("#wizRules").value.trim();
+  if (brand !== (s.brandName || "")) body.brandName = brand;
+  if (profile !== (s.profile || "")) body.profile = profile;
+  if (rules && rules !== (s.writingRules || "")) body.writingRules = rules;
+  if (Object.keys(body).length) {
+    try { await api("/api/settings", { method: "POST", body }); } catch (error) { wizResult("#wizAboutResult", [["error", `保存できませんでした。${error.message}`]]); return false; }
+    await loadState({ keepSettingsForm: settingsDirty });
+  }
+  return true;
+}
+async function wizDraftProfile(button) {
+  await busy(button, "下書きを作っています（1分ほど）", async () => {
+    try {
+      const d = await api("/api/setup/profile-draft", { method: "POST" });
+      if (d.brandName && !$("#wizBrand").value.trim()) $("#wizBrand").value = d.brandName;
+      if (d.profile) $("#wizProfile").value = d.profile;
+      if (d.writingRules) $("#wizRules").value = d.writingRules;
+      wizResult("#wizAboutResult", [["info", `公開した投稿${d.used}件から下書きを作りました。違うところを直してから「次へ」を押すと保存します。`]]);
+    } catch (error) {
+      wizResult("#wizAboutResult", [["error", error.message]]);
+    }
+  });
+}
+
+const DEFAULT_SIX_TIMES = "07:00,09:00,12:00,15:00,18:00,21:00";
+function fillWizPace() {
+  const s = state.settings;
+  const perDay = Number(s.postsPerDay) || 0;
+  const times = (s.scheduleTimes || []).join(",");
+  const pick = perDay === 0 && times === DEFAULT_SIX_TIMES ? "6" : perDay === 3 && Number(s.scheduleFromHour) === 7 && Number(s.scheduleToHour) === 21 ? "3" : "keep";
+  $("#wizPaceKeepRow").hidden = pick !== "keep";
+  $("#wizPaceKeepNote").textContent = perDay >= 1 ? `1日${perDay}本（${s.scheduleFromHour}時〜${s.scheduleToHour}時）` : `決まった時刻（${times || "未設定"}）`;
+  const radio = $(`input[name="wizPace"][value="${pick}"]`);
+  if (radio) radio.checked = true;
+  $("#wizAutoPublish").checked = Boolean(s.autoPublishEnabled);
+}
+async function wizSavePace() {
+  const s = state.settings;
+  const pick = $('input[name="wizPace"]:checked')?.value || "keep";
+  const body = {};
+  const limit = Number(s.safetyDailyPostLimit) || 0;
+  if (pick === "6") { body.postsPerDay = 0; body.scheduleTimes = DEFAULT_SIX_TIMES; if (limit < 6) body.safetyDailyPostLimit = 6; }
+  if (pick === "3") { body.postsPerDay = 3; body.scheduleFromHour = 7; body.scheduleToHour = 21; if (limit < 3) body.safetyDailyPostLimit = 3; }
+  const autoOn = $("#wizAutoPublish").checked;
+  if (autoOn !== Boolean(s.autoPublishEnabled)) {
+    if (autoOn && !confirm("予約投稿の自動送信をONにします。予約済みの投稿は、時刻になるとThreadsへ外部公開されます。続けますか。")) { $("#wizAutoPublish").checked = false; } else { body.autoPublishEnabled = autoOn; }
+  }
+  if (Object.keys(body).length) {
+    try { await api("/api/settings", { method: "POST", body }); } catch (error) { wizResult("#wizPaceResult", [["error", `保存できませんでした。${error.message}`]]); return false; }
+    await loadState({ keepSettingsForm: settingsDirty });
+  }
+  return true;
+}
+
+
+function renderWizard() {
+  $$("#setupWizard .wizard-step").forEach((sec) => { sec.hidden = Number(sec.dataset.wizStep) !== wizStep; });
+  $$("#setupWizard [data-wiz-dot]").forEach((dot) => {
+    const n = Number(dot.dataset.wizDot);
+    dot.classList.toggle("done", n < wizStep);
+    dot.classList.toggle("now", n === wizStep);
+  });
+  $("#wizProgress").textContent = `${wizStep} / 4`;
+  $("#wizBackBtn").hidden = wizStep === 1;
+  $("#wizNextBtn").textContent = wizStep === 4 ? "保存して、最初の投稿案を作る" : wizStep === 3 ? "保存して次へ" : "次へ";
+  $("#wizNextBtn").classList.remove("secondary");
+  if (wizStep === 1) renderWizLink();
+  if (wizStep === 3) fillWizAbout();
+  if (wizStep === 4) fillWizPace();
+}
+function openWizard(step = 1) {
+  wizStep = Math.min(4, Math.max(1, Number(step) || 1));
+  const dlg = $("#setupWizard");
+  if (!dlg.open) dlg.showModal();
+  renderWizard();
+  focusWizardStep();
+}
+// 段の最初の欄へ入る（開いたときに「あとで続ける」へ入らないように）
+function focusWizardStep() {
+  const first = { 1: "#wizPaste", 2: "#wizAiBtn", 3: "#wizBrand", 4: 'input[name="wizPace"]:checked' }[wizStep];
+  if (first) $(first)?.focus();
+}
+function closeWizard() {
+  const dlg = $("#setupWizard");
+  if (dlg.open) dlg.close();
+  if (!settingsDirty) {
+    renderSettings();
+  } else {
+    toast("設定の画面に、保存していない変更があります。はじめての設定で保存した値は、その変更を保存するか取り消して設定の画面を開き直すと出ます。");
+  }
+  renderSettingsStatus();
+}
+function markWizardDone() {
+  try { localStorage.setItem(WIZARD_DONE_KEY, "1"); } catch {}
+}
+async function wizNext(button) {
+  if (wizStep === 3) {
+    if (!$("#wizBrand").value.trim()) {
+      wizResult("#wizAboutResult", [["error", "名前（屋号やアカウント名）を入れてください。あとで変えられます。"]]);
+      $("#wizBrand").focus();
+      return;
+    }
+    if (!$("#wizProfile").value.trim() && !confirm("「誰に何を届けているか」が空のままです。空のままだと、誰にでも当てはまる投稿になります。このまま進みますか。（あとで設定の「発信の内容」で書けます）")) {
+      $("#wizProfile").focus();
+      return;
+    }
+    if (!(await busy(button, "保存中", wizSaveAbout))) return;
+  }
+  if (wizStep === 4) {
+    if (!(await busy(button, "保存中", wizSavePace))) return;
+    markWizardDone();
+    closeWizard();
+    if (!settingsDirty) renderSettings();
+    showView("generate");
+    toast("はじめての設定が終わりました。「投稿案を作る」の「生成する」を押すと、最初の投稿案ができます。承認するまで外には出ません。", "info", 10000);
+    return;
+  }
+  wizStep += 1;
+  renderWizard();
+  focusWizardStep();
+}
+
+// 初めて開いた人だけに自動で出す（投稿が0件・名前が空・未連携・前に閉じた印が無い）
+function maybeAutoOpenWizard() {
+  let done = false;
+  try { done = localStorage.getItem(WIZARD_DONE_KEY) === "1"; } catch {}
+  const s = state.settings || {};
+  if (done || (state.posts || []).length || String(s.brandName || "").trim() || s.threadsAccessToken) return;
+  openWizard(1);
+}
+
+function updateTabsEdge() {
+  const nav = $(".settings-tabs");
+  if (nav) nav.classList.toggle("at-end", nav.scrollLeft + nav.clientWidth >= nav.scrollWidth - 4);
+}
+function bindSetupUi() {
+  $$(".settings-tab").forEach((tab) => tab.addEventListener("click", () => showSettingsSection(tab.dataset.sec)));
+  $(".settings-tabs")?.addEventListener("scroll", updateTabsEdge, { passive: true });
+  window.addEventListener("resize", updateTabsEdge);
+  updateTabsEdge();
+  document.body.addEventListener("click", (event) => {
+    const w = event.target.closest("[data-wizard]");
+    if (w) { event.preventDefault(); openWizard(w.dataset.wizard); }
+  });
+  $("#openWizardBtn")?.addEventListener("click", () => openWizard(1));
+  $("#wizCloseBtn").addEventListener("click", () => {
+    markWizardDone();
+    closeWizard();
+    toast("はじめての設定は、「設定」のいちばん上からいつでも続けられます。", "info", 8000);
+  });
+  $("#setupWizard").addEventListener("cancel", markWizardDone);
+  $("#wizPasteBtn").addEventListener("click", (e) => busy(e.currentTarget, "読み取り中", wizSavePasted));
+  $("#wizLinkBtn").addEventListener("click", (e) => wizOpenThreadsAuth(e.currentTarget));
+  $("#wizAiBtn").addEventListener("click", (e) => wizCheckAi(e.currentTarget));
+  $("#wizDraftBtn").addEventListener("click", (e) => wizDraftProfile(e.currentTarget));
+  $("#wizTone").addEventListener("change", (e) => applyTone(e.target.value));
+  $("#wizBackBtn").addEventListener("click", () => { wizStep = Math.max(1, wizStep - 1); renderWizard(); });
+  $("#wizNextBtn").addEventListener("click", (e) => wizNext(e.currentTarget));
 }
 
 // ---------------------------------------------------------------------------
@@ -1815,10 +2254,15 @@ function bindEvents() {
   });
   $("#settings").addEventListener("input", (e) => {
     if (e.target.closest("#settingsForm, .form-grid")) { settingsDirty = true; $("#settingsDirtyNote").hidden = false; }
+    markSectionDirty(e.target);
+    renderPaceSummary();
     if (e.target.id === "autoDeleteMaxLikes" || e.target.id === "autoDeleteMaxReplies") renderAutoDeleteRule();
   });
   $("#settings").addEventListener("change", (e) => {
     if (e.target.closest(".setting-row")) markSettingsDirty();
+    if (e.target.matches("input[type=checkbox], select")) { settingsDirty = true; $("#settingsDirtyNote").hidden = false; }
+    markSectionDirty(e.target);
+    renderPaceSummary();
   });
   $("#toast").addEventListener("click", (e) => { if (e.target.closest(".toast-close")) $("#toast").hidden = true; });
   window.addEventListener("beforeunload", (e) => { if (settingsDirty) { e.preventDefault(); e.returnValue = ""; } });
@@ -1883,6 +2327,7 @@ function bindEvents() {
 function focusField(id) {
   const input = document.getElementById(id);
   if (!input) return;
+  if (sectionOf(input)) showSettingsSection(sectionOf(input));
   const target = input.closest("label") || input;
   target.scrollIntoView({ block: "center" });
   target.classList.remove("flash");
@@ -1908,7 +2353,8 @@ updateNavEdge();
 
 $("#dateInput").value = new Date(Date.now() - new Date().getTimezoneOffset() * 60000).toISOString().slice(0, 10);
 bindEvents();
-loadState().catch((error) => toast(`読み込みに失敗しました: ${error.message}`, "error", 15000));
+bindSetupUi();
+loadState().then(maybeAutoOpenWizard).catch((error) => toast(`読み込みに失敗しました: ${error.message}`, "error", 15000));
 // 定期更新。設定タブを開いている間はフォームの値を触らない（入力中の上書きを防ぐ）
 setInterval(() => {
   if (document.hidden) return;

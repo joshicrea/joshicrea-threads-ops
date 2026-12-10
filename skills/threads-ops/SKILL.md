@@ -74,7 +74,7 @@ description: Threads運用アシスタントの日常操作。投稿案の生成
 
 - `threads_get_settings` で現状を見せてから、変える項目だけ `threads_update_settings`
 - 自動返信・予約投稿の自動送信を ON にするときは「自動で外に出る」ことを一言添えてから
-- Threads 連携・キー・アクセスキーは画面（http://localhost:4173 の設定タブ）で。値はチャットで受け取らない
+- Threads 連携・キー・この画面の合言葉は画面（http://localhost:4173 の設定タブ）で。値はチャットで受け取らない
 
 ## F. AI プロバイダが Muse のとき
 
