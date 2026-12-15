@@ -35,6 +35,14 @@ if (process.env.THREADS_DATA_DIR && resolve(process.env.THREADS_DATA_DIR).toLowe
   process.exit(2);
 }
 
+// 2026-12-15 N-9(3): データ置き場の指定が無いまま起動すると、12-12 で止まった古い app\data を読んでしまう。
+// この PC の本体のデータは %LOCALAPPDATA%\threads-ops\data にある。指定が無いのにそれが在るときは、古いデータで動かさず止める。
+// （%LOCALAPPDATA%\threads-ops が無い他の PC の標準配置では何も起きない）
+if (!process.env.THREADS_DATA_DIR && process.env.LOCALAPPDATA && existsSync(join(process.env.LOCALAPPDATA, "threads-ops", "data", "db.json"))) {
+  console.error(`THREADS_DATA_DIR が未指定のため起動しません（古い ${join(here, "data")} を読むのを防ぐため）。正しい置き場: ${join(process.env.LOCALAPPDATA, "threads-ops", "data")}`);
+  process.exit(2);
+}
+
 // 自動更新の立て直し(12-08 破壊レポート2 致命傷1)。見張り役(updater.js の写し)が入れ替えの途中で電源・再起動ごと止まると、
 // 本体のフォルダが新旧混ざったまま残る。起動のたびにここで見て、控え(data/update-prev)から前の版に戻す。
 // このファイルは導入処理が最後に写すので、途中で止まっても前の版の start.js(この処理を持つ)が残る。ほかのファイルを読み込まずに動く。
