@@ -213,6 +213,11 @@ async function main() {
   const settings = readJson(settingsPath) || {};
   if (!settings.enabledPlugins || typeof settings.enabledPlugins !== "object") settings.enabledPlugins = {};
   settings.enabledPlugins[PLUGIN_KEY] = true;
+  // plugin auto-update is off by default for third-party marketplaces; installer enables it
+  if (!settings.extraKnownMarketplaces || typeof settings.extraKnownMarketplaces !== "object") settings.extraKnownMarketplaces = {};
+  if (!settings.extraKnownMarketplaces.joshicrea || typeof settings.extraKnownMarketplaces.joshicrea !== "object") settings.extraKnownMarketplaces.joshicrea = {};
+  if (!settings.extraKnownMarketplaces.joshicrea.source) settings.extraKnownMarketplaces.joshicrea.source = { source: "directory", path: path.join(BASE, "marketplace") };
+  settings.extraKnownMarketplaces.joshicrea.autoUpdate = true;
   writeJson(settingsPath, settings);
 
   // --- 3-B. マーケットプレイス joshicrea を登録 ---
@@ -242,7 +247,7 @@ async function main() {
   };
   manifest.plugins = [...(Array.isArray(manifest.plugins) ? manifest.plugins : []).filter((p) => p && p.name !== "joshicrea-threads-ops"), threadsPlugin];
   writeJson(manifestPath, manifest);
-  known.joshicrea = { source: { source: "directory", path: marketDir }, installLocation: marketDir, lastUpdated: now };
+  known.joshicrea = { source: { source: "directory", path: marketDir }, installLocation: marketDir, lastUpdated: now, autoUpdate: true };
   writeJson(knownPath, known);
   say("プラグインを登録しました");
 

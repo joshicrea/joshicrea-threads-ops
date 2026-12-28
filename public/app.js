@@ -611,7 +611,8 @@ function postActions(post) {
     case "scheduled":
       return [b("edit", "編集"), b("unschedule", "予約を解除"), b("publish", "今すぐ投稿", "publish")];
     case "published":
-      return [safeHref(post.permalink) ? `<a class="small-button link-button" href="${safeHref(post.permalink)}" target="_blank" rel="noreferrer">Threadsで見る</a>` : ""];
+      return [safeHref(post.permalink) ? `<a class="small-button link-button" href="${safeHref(post.permalink)}" target="_blank" rel="noreferrer">Threadsで見る</a>` : "",
+        post.threadsId && !post.deletedFromThreadsAt ? b("delete-threads", "Threadsから削除", "danger") : ""];
     case "error":
       return [b("approve", "承認し直す", "primary"), b("edit", "編集"), b("reject", "却下", "ghost")];
     case "rejected":
@@ -670,7 +671,7 @@ function renderQueue() {
     <article class="post-row s-${post.status}">
       <div class="post-row-head">
         ${statusPill(post.status)}
-        <span class="meta-time">${post.status === "published" ? `公開 ${fmtDate(post.publishedAt)}${post.deletedFromThreadsAt ? "（反応が少なく自動削除済み）" : ""}` : post.scheduledAt ? `予定 ${fmtDate(post.scheduledAt)}` : "日時未設定"}</span>
+        <span class="meta-time">${post.status === "published" ? `公開 ${fmtDate(post.publishedAt)}${post.deletedFromThreadsAt ? (post.deletedByUser ? "（Threadsから削除済み）" : "（反応が少なく自動削除済み）") : ""}` : post.scheduledAt ? `予定 ${fmtDate(post.scheduledAt)}` : "日時未設定"}</span>
         ${isOverdue(post) ? `<span class="overdue-note">予定時刻を過ぎています</span>` : ""}
         ${safetyDeferred(post) ? `<span class="defer-note">安全確認で後ろへずらしています（${fmtClock(post.retryAfter)}以降）</span>` : ""}
         <span class="post-meta">${escapeHtml(post.category || CATEGORY_LABEL_FALLBACK)}${post.format !== "TEXT" ? ` / ${post.format}` : ""}</span>
@@ -904,6 +905,10 @@ async function transition(id, action, button) {
   await busy(button, "処理中", async () => {
     await api(`/api/posts/${encodeURIComponent(id)}/transition`, { method: "POST", body: { action, scheduledAt, reason, seen: ackedSeen.get(id) } });
     await loadState();
+    const after = state.posts.find((p) => p.id === id);
+    const when = after?.scheduledAt ? new Date(after.scheduledAt).toLocaleString("ja-JP", { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" }) : "";
+    if (action === "approve" && past && after?.status === "approved") return toast("承認しましたが、予約の時刻が過ぎているため、このままでは出ません。「予約する」で日時を選んでください。", "error", 10000);
+    if (action === "approve" && past && after?.status === "scheduled") return toast(`承認しました。元の時刻が過ぎていたので、${when} に予約しました。`, "info", 8000);
     toast({ approve: "承認しました。", schedule: "予約しました。", unschedule: "予約を解除しました。", reject: "却下しました。", restore: "承認待ちに戻しました。" }[action] || "更新しました。");
   });
 }
@@ -951,6 +956,20 @@ function askScheduleDatetime(defaultIso, note = "") {
     };
     $("#scheduleDialogCancel").onclick = (e) => { e.preventDefault(); done(""); };
     dialog.showModal();
+  });
+}
+
+async function deleteFromThreads(id, button) {
+  const post = state.posts.find((item) => item.id === id);
+  if (!post) return;
+  if (!confirm(`この投稿をThreadsから削除します。取り消せません。\n\n${post.text.slice(0, 200)}${post.text.length > 200 ? "..." : ""}`)) return;
+  await busy(button, "削除中", async () => {
+    try {
+      await api(`/api/posts/${encodeURIComponent(id)}/delete-from-threads`, { method: "POST" });
+      toast("Threadsから削除しました。");
+    } finally {
+      await loadState();
+    }
   });
 }
 
@@ -2191,6 +2210,7 @@ function bindEvents() {
     if (action === "publish") return publishPost(id, button);
     if (action === "safety-override") return safetyOverride("post", id, button);
     if (action === "delete") return deletePost(id, button);
+    if (action === "delete-threads") return deleteFromThreads(id, button);
     return transition(id, action, button);
   });
   $("#editForm").addEventListener("submit", savePost);

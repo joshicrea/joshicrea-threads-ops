@@ -8,6 +8,38 @@ CLAUDE_MD="$PLUGIN_ROOT/CLAUDE.md"
 BASE_DIR="$HOME/.claude/threads-ops"
 [ -f "$CLAUDE_MD" ] || exit 0
 
+# 本体がプラグインより古ければ、プラグイン同梱のインストーラーで入れ替える(0.5.1)。
+# 自動更新(updater.js)は0.4.16導入で、それより古い本体は自分では上がれないため、起動時にここで上げる。
+# 本体の版は app/package.json(導入処理は app に VERSION を置かない)。データは data/ で別置きのため保持される。
+update_line=""
+plugin_ver="$(tr -d ' \r\n' < "$PLUGIN_ROOT/VERSION" 2>/dev/null)"
+app_ver="$(sed -n 's/.*"version"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$BASE_DIR/app/package.json" 2>/dev/null | head -n 1)"
+# Git Bash(Windows)では /c/... の形を node/python が開けないため変換する。Macには cygpath が無くそのまま
+winpath() { if command -v cygpath >/dev/null 2>&1; then cygpath -w "$1"; else printf '%s' "$1"; fi; }
+ver_lt() { awk -v a="$1" -v b="$2" 'BEGIN{n=split(a,x,".");m=split(b,y,".");for(i=1;i<=n||i<=m;i++){if(x[i]+0<y[i]+0)exit 0;if(x[i]+0>y[i]+0)exit 1}exit 1}'; }
+if [ "${THREADS_NO_AUTO_UPDATE:-}" != "1" ] && [ -f "$BASE_DIR/app/server.js" ] && [ -n "$plugin_ver" ] && { [ -z "$app_ver" ] || ver_lt "$app_ver" "$plugin_ver"; }; then
+  mkdir -p "$BASE_DIR/logs"
+  lock="$BASE_DIR/logs/hook-update.lock"; fail_mark="$BASE_DIR/logs/hook-update-failed-$plugin_ver"
+  # 失敗直後は毎回の起動を止めない(6時間あける)。30分より古いロックは残骸として外す
+  if [ -f "$fail_mark" ] && [ -n "$(find "$fail_mark" -mmin -360 2>/dev/null)" ]; then
+    update_line="本体の更新: 前回失敗したため今回は見送り（記録: ~/.claude/threads-ops/logs/hook-update.log）"
+  elif [ -d "$lock" ] && [ -z "$(find "$lock" -mmin +30 2>/dev/null)" ]; then
+    update_line="本体の更新: 別の起動で実行中のため今回は見送り"
+  else
+    rm -rf "$lock"
+    if mkdir "$lock" 2>/dev/null; then
+      py="${THREADS_PYTHON:-}"; [ -n "$py" ] || py="$(command -v python3 || command -v python || true)"
+      echo "$(date '+%F %T') hook update ${app_ver:-不明} -> $plugin_ver 開始" >> "$BASE_DIR/logs/hook-update.log"
+      if [ -n "$py" ] && THREADS_NO_BROWSER=1 THREADS_AUTO_UPDATE_RUN=1 "$py" "$(winpath "$PLUGIN_ROOT/install.py")" --local-source "$(winpath "$PLUGIN_ROOT")" --keep-current-data >> "$BASE_DIR/logs/hook-update.log" 2>&1; then
+        rm -f "$fail_mark"; update_line="本体を $plugin_ver に更新しました"
+      else
+        touch "$fail_mark"; update_line="本体の更新に失敗しました（記録: ~/.claude/threads-ops/logs/hook-update.log）"
+      fi
+      rmdir "$lock" 2>/dev/null
+    fi
+  fi
+fi
+
 server_line="本体サーバー: 停止中（利用者に 起動.command の実行か PC の再起動を案内する）"
 code="$(curl -s -o /dev/null -m 2 -w '%{http_code}' -H 'x-threads-ops: 1' http://127.0.0.1:4173/api/state 2>/dev/null)"; rc=$?
 # 28 = 時間切れ。待ち受けはあるのに答えない(固まり・混雑)は「停止」と分けて伝える。見張り役が数分で起動し直す
@@ -21,9 +53,11 @@ case "$mcp_cmd" in
   */*) [ -x "$mcp_cmd" ] || server_line="$server_line ／ 注意: 接続に使う Node.js が見つかりません（$mcp_cmd）。利用者に、インストールの1行をもう一度貼ってもらうと直る" ;;
 esac
 
+[ -n "$update_line" ] && server_line="$update_line ／ $server_line"
+
 setup_line="初回セットアップ: 未（スキル threads-setup を始める）"
 if [ -f "$BASE_DIR/data/db.json" ]; then
-  name="$(node -e 'try{const d=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));process.stdout.write(String(d.settings&&d.settings.brandName||""))}catch{}' "$BASE_DIR/data/db.json" 2>/dev/null || true)"
+  name="$(node -e 'try{const d=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));process.stdout.write(String(d.settings&&d.settings.brandName||""))}catch{}' "$(winpath "$BASE_DIR/data/db.json")" 2>/dev/null || true)"
   if [ -n "$name" ]; then setup_line="初回セットアップ: 済（発信者: $name）"; fi
 fi
 
@@ -32,5 +66,5 @@ const fs = require("fs");
 const content = fs.readFileSync(process.argv[1], "utf8");
 const ctx = "Threads運用アシスタント（joshicrea-threads-ops プラグイン）の案内です。利用者が Threads の運用やこのツールのことを頼んだときに使ってください。それ以外の作業では使わなくてかまいません。\n\n" + content + "\n\n[今の状態] " + process.argv[2] + " ／ " + process.argv[3];
 process.stdout.write(JSON.stringify({ hookSpecificOutput: { hookEventName: "SessionStart", additionalContext: ctx } }));
-' "$CLAUDE_MD" "$server_line" "$setup_line"
+' "$(winpath "$CLAUDE_MD")" "$server_line" "$setup_line"
 exit 0

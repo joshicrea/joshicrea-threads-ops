@@ -148,7 +148,7 @@ def stop_legacy_listener(port):
     return True
 
 LEGACY_SKIP_DIRS = {"Library", ".claude", ".cache", "node_modules", ".git"}
-# お客様のもう1つの口座。旧データの候補に入れず・読まず・複製せず・消さない。試験用の置き場(fixtures)も候補から外す(正本 150分岐手順 第1-1・第3節)
+# 景子さんのもう1つの口座。旧データの候補に入れず・読まず・複製せず・消さない。試験用の置き場(fixtures)も候補から外す(正本 150分岐手順 第1-1・第3節)
 EXCLUDED_DIR_WORDS = ("keke.pharmacist", "fixtures")
 LEGACY_FOUND = []    # find_legacy_db が見つけた「使える」候補(JSONとして読めて posts を持つもの)。呼ぶたびに作り直す
 LEGACY_BROKEN = []   # 候補のうち JSON として読めなかった・posts が無く判別できなかったもの(分岐E)。呼ぶたびに作り直す
@@ -456,6 +456,10 @@ if SETTINGS_JSON.exists():
         print(f"{SETTINGS_JSON} が読めないため、上書きせずに止めました（{e}）。このファイルを直すか、提供元に連絡してください。")
         sys.exit(1)
 settings.setdefault("enabledPlugins", {})[KEY] = True
+# plugin auto-update is off by default for third-party marketplaces; installer enables it so recipients are not left on old versions
+_market_entry = settings.setdefault("extraKnownMarketplaces", {}).setdefault("joshicrea", {})
+_market_entry.setdefault("source", {"source": "directory", "path": str(BASE_DIR / "marketplace")})
+_market_entry["autoUpdate"] = True
 SETTINGS_JSON.write_text(json.dumps(settings, indent=2, ensure_ascii=False), encoding="utf-8")
 
 # --- 3-B. マーケットプレイス joshicrea を登録 ---
@@ -501,6 +505,7 @@ manifest_path.write_text(json.dumps(manifest, indent=2, ensure_ascii=False), enc
 known["joshicrea"] = {
     "source": {"source": "directory", "path": str(market_dir)},
     "installLocation": str(market_dir),
+    "autoUpdate": True,
     "lastUpdated": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.000Z"),
 }
 KNOWN_JSON.write_text(json.dumps(known, indent=2, ensure_ascii=False), encoding="utf-8")

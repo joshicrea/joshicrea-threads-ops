@@ -3150,6 +3150,7 @@ function normalizePost(input) {
     ...(input.originalScheduledAt ? { originalScheduledAt: input.originalScheduledAt } : {}),
     ...(input.rescheduledAt ? { rescheduledAt: input.rescheduledAt } : {}),
     ...(input.rescheduleSkippedAt ? { rescheduleSkippedAt: input.rescheduleSkippedAt } : {}),
+    ...(input.autoSlot ? { autoSlot: true } : {}), // 毎日の下書きの仮の時刻。本文の編集で消さない（日時を変えたら呼び出し側が消す）
     // 型の記録（共有ライブラリと型別実績の集計に使う）。HOOK_TYPES 以外は捨てる
     ...(HOOK_TYPES.includes(input.hookType) ? { hookType: input.hookType } : {}),
     ...(input.patternId ? { patternId: String(input.patternId).slice(0, 60) } : {}),
@@ -3292,19 +3293,38 @@ function autoScheduleAfterApprove(d, post, out = {}) {
   if (post.status !== "approved" || !d.settings.autoPublishEnabled) return false;
   const at = Date.parse(post.scheduledAt || "");
   if (!Number.isFinite(at)) return false;
+  const originalAt = post.scheduledAt;
   if (at < Date.now() - 60_000) {
-    log(d, "info", "承認しましたが、予約日時が過去のため自動の予約はできませんでした。編集で日時を直してください。", { postId: post.id });
-    return false;
+    // 毎日の下書きの時刻は本体が付けた仮の枠。翌日に承認しても出るように、次の空き枠へ付け直す。人が決めた日時は動かさない
+    const next = post.autoSlot ? nextFreeSlotFor(d, post) : NaN;
+    if (!Number.isFinite(next)) {
+      log(d, "info", "承認しましたが、予約日時が過去のため自動の予約はできませんでした。編集で日時を直してください。", { postId: post.id });
+      return false;
+    }
+    post.scheduledAt = new Date(next).toISOString();
+    log(d, "info", `下書きの予約日時が過ぎていたため、次の空き枠（${new Date(next).toLocaleString("ja-JP", { timeZone: "Asia/Tokyo" })}）に付け直しました。`, { postId: post.id });
   }
   try {
     applyTransition(post, "schedule", { safetyContext: { settings: d.settings, posts: d.posts } });
     return true;
   } catch (error) {
+    post.scheduledAt = originalAt; // 予約できなかったときは日時を変えない
     out.error = error; // 呼び出し側が、止めた実際の理由を返せるように
     if (error.safety) noteSafetyBlock(d, post, error.safety, "承認後の自動予約", { postId: post.id });
     else log(d, "info", `承認しましたが、自動の予約はできませんでした: ${error.message}`, { postId: post.id });
     return false;
   }
+}
+
+// 承認した投稿1件を入れる次の空き枠（無ければ NaN）。1日の上限と宣伝の期間は、振り直しと同じ考え方で守る
+function nextFreeSlotFor(d, post) {
+  const occupied = d.posts.filter((p) => p !== post && ["scheduled", "published"].includes(p.status))
+    .map((p) => Date.parse(p.publishedAt || p.scheduledAt || "")).filter(Number.isFinite);
+  const g1 = Math.min(THREADS_POST_DAILY_LIMIT, safetySetting(d.settings, "safetyMaxPostsPer24h"));
+  const g2 = d.settings.safetyGuardEnabled === false ? Infinity : safetySetting(d.settings, "safetyDailyPostLimit");
+  const accept = (ms) => { try { assertCampaignWindow(post, ms); return true; } catch { return false; } };
+  const [slot] = findFreeSlots(d.settings, occupied, 1, Date.now(), { dailyCap: Math.min(g1, g2), accept });
+  return Number.isFinite(slot) ? slot : NaN;
 }
 
 function statusLabel(status) {
@@ -7126,7 +7146,10 @@ async function dailyDraftsTick(nowMs = Date.now()) {
           if (reason) {
             roundBad.push(reason);
             applyTransition(post, "reject", { reason: `毎日の下書きの検査: ${reason}` });
-          } else roundGood++;
+          } else {
+            post.autoSlot = true; // 時刻は本体が付けた仮の枠。過ぎてから承認されたら付け直す
+            roundGood++;
+          }
         }
         d.settings.dailyDraftsKept = keptNow + roundGood;
       };
@@ -7389,7 +7412,7 @@ route("PUT", "/api/posts/:id", async ({ params, body, headers }) => {
     const next = normalizePost({ ...found, ...patch, id: found.id, status: found.status, createdAt: found.createdAt });
     // 人が予約時刻を直したら、自動の振り直しの記録は終わり（遅延として数えない）
     // 画面は分までしか送らないので、秒以下の違いは人が直したことにしない
-    if ("scheduledAt" in patch && Math.floor(Date.parse(next.scheduledAt || "") / 60000) !== Math.floor(Date.parse(found.scheduledAt || "") / 60000) && next.scheduledAt !== (found.scheduledAt || "")) { delete next.originalScheduledAt; delete next.rescheduledAt; delete next.rescheduleSkippedAt; }
+    if ("scheduledAt" in patch && Math.floor(Date.parse(next.scheduledAt || "") / 60000) !== Math.floor(Date.parse(found.scheduledAt || "") / 60000) && next.scheduledAt !== (found.scheduledAt || "")) { delete next.autoSlot; delete next.originalScheduledAt; delete next.rescheduledAt; delete next.rescheduleSkippedAt; }
     const contentChanged = SEEN_CONTENT_FIELDS.some((key) => (next[key] || "") !== (found[key] || ""));
     if (contentChanged && found.publishFailedAt) {
       // 失敗後に本文を変えると、前回分が届いているかを本文で照合できない。印を残して公開時に知らせる
@@ -7569,6 +7592,37 @@ route("POST", "/api/posts/:id/license-hold", async ({ params, body, headers }) =
   if (action !== "publish" && action !== "discard") throw new HttpError(400, "action は publish か discard で指定してください。");
   const decided = await withDb(async (db) => ({ value: applyLicenseHold(db, params.id, action) }));
   return { status: 200, body: decided };
+});
+
+// 公開済みの自分の投稿を、利用者が画面で選んで Threads から削除する(取り消せない)。記録(本文・数字)は残す
+route("POST", "/api/posts/:id/delete-from-threads", async ({ params, headers }) => {
+  assertSalonScreenOnly(headers);
+  const { target, settings } = await withDb(async (d) => {
+    const found = findOr404(d.posts, params.id, "投稿");
+    assertNotInFlight(found.id);
+    if (found.status !== "published" || !found.threadsId) throw new HttpError(409, "公開済みの投稿だけ削除できます。");
+    if (found.deletedFromThreadsAt) throw new HttpError(409, "この投稿はすでに削除されています。");
+    requireToken(d.settings);
+    inFlight.add(found.id);
+    return { save: false, value: { target: { ...found }, settings: { ...d.settings } } };
+  });
+  try {
+    const token = settings.threadsAccessToken;
+    await assertPublishIdentity(settings, token); // 連携先が別のアカウントなら消さない
+    const res = await threadsFetch(`/${target.threadsId}`, { method: "DELETE", token });
+    if (!(res?.success === true || res?.deleted_id)) throw new HttpError(502, "削除の応答が成功を示していません。Threadsの画面で投稿が残っているか確かめてください。");
+    await withDb(async (d) => {
+      const p = d.posts.find((x) => x.id === target.id);
+      if (p) { p.deletedFromThreadsAt = nowIso(); p.deleteReason = "利用者が画面から削除"; p.deletedByUser = true; }
+      for (const r of d.replies) {
+        if (r.postId === target.id && ["unhandled", "drafted", "held", "error"].includes(r.status)) { r.status = "ignored"; r.autoQueued = false; r.holdReason = "投稿を削除したため返信できません"; }
+      }
+      log(d, "info", "投稿をThreadsから削除しました(利用者の操作)。", { postId: target.id, threadsId: target.threadsId });
+    });
+    return { status: 200, body: { ok: true } };
+  } finally {
+    inFlight.delete(target.id);
+  }
 });
 
 route("POST", "/api/posts/:id/publish", async ({ params, headers }) => {

@@ -20,6 +20,64 @@ function Write-HookError {
     } catch { }
 }
 
+
+# 本体がプラグインより古ければ同梱インストーラーで入れ替える(0.5.1。updater.jsは0.4.16導入で古い本体は自力で上がれない)。版はapp\package.json、データはdata\別置きで保持
+$updateLine = ""; $updateLock = $null; $failLine = "本体の更新に失敗しました（記録: ~/.claude/threads-ops/logs/hook-update.log）"
+try {
+    $pluginVer = (Get-Content -LiteralPath (Join-Path $PluginRoot "VERSION") -Raw -Encoding UTF8).Trim()
+    $appVer = ""
+    $appPkg = Join-Path $BaseDir "app\package.json"
+    if (Test-Path $appPkg) { $appVer = [string]((Get-Content -LiteralPath $appPkg -Raw -Encoding UTF8 | ConvertFrom-Json).version) }
+    $older = $false
+    if ($appVer) { try { $older = ([version]$appVer -lt [version]$pluginVer) } catch { $older = $false } } else { $older = $true }
+    if ($env:THREADS_NO_AUTO_UPDATE -ne "1" -and (Test-Path (Join-Path $BaseDir "app\server.js")) -and $pluginVer -and $older) {
+        $logDir = Join-Path $BaseDir "logs"
+        if (-not (Test-Path $logDir)) { New-Item -ItemType Directory -Path $logDir -Force | Out-Null }
+        $updateLog = Join-Path $logDir "hook-update.log"
+        $failMark = Join-Path $logDir ("hook-update-failed-" + $pluginVer)
+        $lockDir = Join-Path $logDir "hook-update.lock"
+        if ((Test-Path $failMark) -and (((Get-Date) - (Get-Item $failMark).LastWriteTime).TotalHours -lt 6)) {
+            $updateLine = "本体の更新: 前回失敗したため今回は見送り（記録: ~/.claude/threads-ops/logs/hook-update.log）"
+        } elseif ((Test-Path $lockDir) -and (((Get-Date) - (Get-Item $lockDir).LastWriteTime).TotalMinutes -lt 30)) {
+            $updateLine = "本体の更新: 別の起動で実行中のため今回は見送り"
+        } else {
+            if (Test-Path $lockDir) { Remove-Item $lockDir -Recurse -Force -ErrorAction SilentlyContinue }
+            New-Item -ItemType Directory -Path $lockDir -ErrorAction Stop | Out-Null
+            $updateLock = $lockDir
+            $nodeExe = ""
+            try {
+                $mcpCmd = (Get-Content -LiteralPath (Join-Path $PluginRoot ".mcp.json") -Raw -Encoding UTF8 | ConvertFrom-Json).mcpServers."threads-ops".command
+                if ($mcpCmd -and (Test-Path $mcpCmd)) { $nodeExe = $mcpCmd }
+            } catch { }
+            if (-not $nodeExe) { $nodeExe = (Get-Command node -ErrorAction Stop).Source }
+            Add-Content -Path $updateLog -Value ("{0} hook update {1} -> {2} 開始" -f (Get-Date -Format "yyyy-MM-dd HH:mm:ss"), $(if ($appVer) { $appVer } else { "不明" }), $pluginVer) -Encoding UTF8
+            $outTmp = Join-Path $logDir "hook-update.out.tmp"; $errTmp = Join-Path $logDir "hook-update.err.tmp"
+            $env:THREADS_NO_BROWSER = "1"; $env:THREADS_AUTO_UPDATE_RUN = "1"
+            try {
+                $proc = Start-Process -FilePath $nodeExe -ArgumentList @("`"$PluginRoot\install-win.mjs`"", "--local-source", "`"$PluginRoot`"") -NoNewWindow -PassThru -RedirectStandardOutput $outTmp -RedirectStandardError $errTmp
+                if (-not $proc.WaitForExit(600000)) { $proc.Kill(); throw "インストーラーが10分で終わりませんでした" }
+                $exitCode = $proc.ExitCode
+            } finally {
+                Remove-Item Env:THREADS_AUTO_UPDATE_RUN -ErrorAction SilentlyContinue
+                foreach ($t in @($outTmp, $errTmp)) { if (Test-Path $t) { Get-Content -LiteralPath $t -Encoding UTF8 | Add-Content -Path $updateLog -Encoding UTF8; Remove-Item $t -Force -ErrorAction SilentlyContinue } }
+            }
+            if ($exitCode -eq 0) {
+                Remove-Item $failMark -Force -ErrorAction SilentlyContinue
+                $updateLine = "本体を $pluginVer に更新しました"
+            } else {
+                Set-Content -Path $failMark -Value (Get-Date -Format "yyyy-MM-dd HH:mm:ss") -Encoding UTF8
+                $updateLine = $failLine
+            }
+        }
+    }
+} catch {
+    Write-HookError "本体の更新に失敗しました: $_"
+    try { Add-Content -Path (Join-Path $BaseDir "logs\hook-update.log") -Value ("{0} hook update 失敗: {1}" -f (Get-Date -Format "yyyy-MM-dd HH:mm:ss"), $_) -Encoding UTF8 } catch { }
+    if (-not $updateLine) { $updateLine = $failLine }
+} finally {
+    if ($updateLock) { Remove-Item $updateLock -Recurse -Force -ErrorAction SilentlyContinue }
+}
+
 if (-not (Test-Path $ClaudeMd)) {
     Write-HookError "CLAUDE.md が見つかりません: $ClaudeMd"
     exit 0
@@ -80,6 +138,8 @@ try {
         }
     }
 } catch { }
+
+if ($updateLine) { $serverLine = "$updateLine ／ $serverLine" }
 
 # セットアップ状況（db.json の発信者情報があるか）
 $setupLine = "初回セットアップ: 未（スキル threads-setup を始める）"
