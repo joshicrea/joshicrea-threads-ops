@@ -6728,13 +6728,13 @@ function evaluateSafety(post, context = {}) {
     const n24 = inWindow(times, ref - SAFETY_DAY_MS, ref);
     if (kind === "post") {
       const max = Math.min(THREADS_POST_DAILY_LIMIT, safetySetting(settings, "safetyMaxPostsPer24h"));
-      if (n24 + 1 > max) add("G1", "blocked", `直近24時間の公開が${n24}件あり、これを出すと${n24 + 1}件になります。安全側の上限は${max}件です（公式上限は250件）。`, { count: n24 + 1, limit: max });
+      if (n24 + 1 > max) add("G1", "blocked", `直近24時間の公開が${n24}件あり、これを出すと${n24 + 1}件になります。安全側の上限は${max}件です（公式上限は250件）。`, { count: n24 + 1, limit: max, waitUntil: safetySlotFreeAt(times, ref, max) });
     }
     if (!guardOff) {
       const limit = shadowbanThrottleActive(settings, now) ? 1 : safetySetting(settings, "safetyDailyPostLimit"); // 閲覧の急落を検知した口座は72時間1日1本
       const countWithReposts = n24 + inWindow(reposts, ref - SAFETY_DAY_MS, ref) + 1;
       if (countWithReposts > limit) {
-        add("G2", "blocked", `1日の上限（${limit}本）を超えます。上限は設定の安全確認で変えられます（目安）。`, { limit, count: countWithReposts });
+        add("G2", "blocked", `1日の上限（${limit}本）を超えます。上限は設定の安全確認で変えられます（目安）。`, { limit, count: countWithReposts, waitUntil: safetySlotFreeAt([...times, ...reposts], ref, limit) });
       }
       if (kind === "post") {
         const prev = inWindow(times, ref - 2 * SAFETY_DAY_MS, ref - SAFETY_DAY_MS);
@@ -6869,9 +6869,20 @@ function safetyIsRateOnly(safety) {
   const blocked = (safety?.reasons || []).filter((r) => r.level === "blocked");
   return blocked.length > 0 && blocked.every((r) => SAFETY_RATE_RULES.has(r.rule));
 }
-// 予約送信で時間の規則だけに引っかかったとき、いつまで待つか（間隔の規則は空くまで・本数の規則は30分ごとに見直す）
+// 24時間の本数が上限より1本少なくなる時刻の1分後（times は数えた公開の時刻。空かないときは空文字）
+function safetySlotFreeAt(times, ref, limit) {
+  const inDay = times.filter((t) => t > ref - SAFETY_DAY_MS && t <= ref).sort((a, b) => a - b);
+  const last = inDay[inDay.length - limit]; // 最後に24時間を過ぎる必要がある1本
+  return last === undefined ? "" : new Date(last + SAFETY_DAY_MS + 60_000).toISOString();
+}
+// 予約送信で時間の規則だけに引っかかったとき、いつまで待つか。間隔の規則は空くまで。
+// 本数の規則は枠が空く時刻の1分後（設定の変更や投稿の削除で先に空く場合があるので、30分より先には延ばさない）
 function safetyDeferUntil(safety, now = Date.now()) {
-  const waits = (safety?.reasons || []).filter((r) => r.level === "blocked").map((r) => (r.rule === "G4" ? Date.parse(r.detail?.waitUntil || "") : now + 30 * 60_000));
+  const waits = (safety?.reasons || []).filter((r) => r.level === "blocked").map((r) => {
+    const at = Date.parse(r.detail?.waitUntil || "");
+    if (r.rule === "G4") return at;
+    return Math.min(now + 30 * 60_000, Number.isFinite(at) ? at : Infinity);
+  });
   return new Date(Math.max(now + 60_000, ...waits.filter(Number.isFinite))).toISOString();
 }
 // 送信直前の最後の砦（publishThreadsPost の中）。各入口の個別処理をすり抜けた場合でも、ここで止める
@@ -8145,7 +8156,7 @@ export const _internals = {
   REPLY_TEXT_BLOCKLIST,
   autoReplyTick, profileInsightsTick, statePayload, buildGenerationPrompt, classifySafeError, monitoringStatusPayload, buildDraftPrompt, selectDraftReferences, callAiJson, loadSharedPatterns, loadBuzzMemo, buzzMemoLines, selectSharedPatterns, typePerformance, buildSuggestionPrompt, generateSuggestion, HOOK_TYPES, researchTargets, questionQualityIssue,
   diagnosticMeta, endpointKindForThreadsPath,
-  evaluateSafety,
+  evaluateSafety, safetyDeferUntil,
   safetyMessage, safetySummary, safetyTextKey, allocateThemes, sanitizeThemes, sanitizeCampaigns, assertCampaignWindow, applyCampaignLink, campaignSlots, buildCampaignPrompt, autoRepostTick, postLateCtaDue, rebuzzTopUp, SAFETY_DEFAULT_WORDS,
   findFreeSlots, planLateReschedules,
   reconcileUncertainReply, reconcileUncertainReplies, replyDraftHold, retryEchoHeldReplies, REPLY_ECHO_HOLD,
